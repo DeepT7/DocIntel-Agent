@@ -43,7 +43,7 @@ from app.core.sections import (
     render_outline,
 )
 from app.ingestion.folder import file_hash
-from app.reasoning.answer import _generate
+from app.reasoning.generation import _generate
 
 REGISTRY_DIR = INDEX_DIR / "registry"
 # Only this much text feeds the card prompt (cards summarize, they don't index).

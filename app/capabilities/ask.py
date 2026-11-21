@@ -15,7 +15,8 @@ from app.core.config import (
 )
 from app.core.prompts import NO_CONTEXT_SYSTEM, build_no_context_prompt
 from app.core.scope import normalize_root
-from app.reasoning.answer import _generate, format_history
+from app.reasoning.formatting import format_history
+from app.reasoning.generation import _generate
 from app.reasoning.rag_graph import run_rag
 
 
@@ -38,7 +39,13 @@ def ask(
     """
     query = (query or "").strip()
     if not query:
-        return {"query": query, "scope": scope, "answer": "", "sources": []}
+        return {
+            "query": query,
+            "scope": scope,
+            "answer": "",
+            "sources": [],
+            "external_sources": [],
+        }
 
     root = normalize_root(scope)
     paths = [p for p in dict.fromkeys(doc_paths or []) if p] or None
@@ -61,6 +68,10 @@ def ask(
         "standalone_query": result.get("standalone_query", query),
         "answer": result.get("answer", ""),
         "sources": result.get("sources", []),
+        # Web refs (title/url/snippet) from the proactive fallback or the
+        # ``web_search`` tool: kept apart from ``sources`` because they have no
+        # path, section or score — they are shown as links in the UI only.
+        "external_sources": result.get("external_sources", []),
         "section_locks": result.get("section_locks", {}),
         "section_locked_chunk_ids": result.get("section_locked_chunk_ids", []),
     }
@@ -92,6 +103,7 @@ def answer_without_context(
         "standalone_query": query,
         "answer": "",
         "sources": [],
+        "external_sources": [],
     }
     if not query:
         return empty

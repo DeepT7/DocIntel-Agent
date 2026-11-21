@@ -2,12 +2,11 @@
 
 The full sync, the background watcher worker and the HTTP layer all use
 ``index_paths`` / ``remove_paths``, so a file is indexed exactly the same way no
-matter what triggered it. Embeddings are cached by exact chunk text, so
+matter what triggered it. Embeddings are cached by text hash in SQLite, so
 unchanged text is reused instead of being re-sent to the embedding API.
 """
 
 import functools
-import json
 import threading
 from pathlib import Path
 from typing import Iterable
@@ -29,10 +28,14 @@ from app.core.config import (
 from app.ingestion.chunking import build_chunks_for_file
 from app.ingestion.identity import file_id_for, point_id_for
 from app.ingestion.raw_assets import remove_raw_assets
-from app.retrieval.embeddings import embed_texts, load_cached_embeddings, record_model
+from app.retrieval.embedding_cache_store import get_embedding_cache, text_hash
+from app.retrieval.embeddings import embed_texts, record_model
 from app.retrieval.store import get_client
 
+# Legacy append-only JSONL store, kept only for the one-off migration helper.
 CACHE_PATH = INDEX_DIR / "embeddings_cache.jsonl"
+# Deterministic embeddings now live next to the file state, in SQLite.
+CACHE_DB_PATH = INDEX_DIR / "metadata.sqlite3"
 
 # Re-exported under the original name: the canonical value lives in config.
 BATCH_SIZE = EMBED_BATCH_SIZE
@@ -167,28 +170,27 @@ def _chunk_point(chunk: dict, embeddings: dict[str, list[float]]) -> models.Poin
 # Embed + upsert
 # --------------------------------------------------------------------------- #
 def _embed_chunks(chunks: list[dict]) -> int:
-    """Embed chunks whose text is not cached yet, then upsert all of them."""
+    """Embed chunks whose text is not cached yet, then upsert all of them.
+
+    Only the vectors this run needs are read back from SQLite (a batched
+    ``IN (...)`` on the text-hash key), so a one-file re-index no longer parses
+    the whole cache into RAM. Vectors embedded here are written immediately, so
+    a crash mid-run leaves earlier batches usable.
+    """
     if not chunks:
         return 0
 
     model = record_model()
-    embeddings = load_cached_embeddings(CACHE_PATH, model)
+    cache = get_embedding_cache(CACHE_DB_PATH)
+    embeddings = cache.get_many([chunk["text"] for chunk in chunks], model)
     pending = [chunk for chunk in chunks if chunk["text"] not in embeddings]
 
-    CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with CACHE_PATH.open("a", encoding="utf-8") as handle:
-        for start in range(0, len(pending), BATCH_SIZE):
-            batch = pending[start : start + BATCH_SIZE]
-            vectors = embed_texts([chunk["text"] for chunk in batch])
-            for chunk, vector in zip(batch, vectors):
-                embeddings[chunk["text"]] = vector
-                handle.write(
-                    json.dumps(
-                        {"model": model, "text": chunk["text"], "embedding": vector},
-                        ensure_ascii=False,
-                    )
-                    + "\n"
-                )
+    for start in range(0, len(pending), BATCH_SIZE):
+        batch = pending[start : start + BATCH_SIZE]
+        vectors = embed_texts([chunk["text"] for chunk in batch])
+        cache.put_many(list(zip([c["text"] for c in batch], vectors)), model)
+        for chunk, vector in zip(batch, vectors):
+            embeddings[chunk["text"]] = vector
 
     points = [_chunk_point(chunk, embeddings) for chunk in chunks]
     client = get_client()
@@ -243,53 +245,42 @@ def index_paths(root: Path, rel_paths: Iterable[str]) -> tuple[list[dict], int]:
 # --------------------------------------------------------------------------- #
 # Embedding-cache maintenance
 # --------------------------------------------------------------------------- #
-def prune_cache() -> dict:
-    """Drop embedding-cache entries whose text is no longer present in the index.
+def _live_text_hashes(client) -> set[str]:
+    """Text digests of every chunk currently in the collection.
 
-    The cache is keyed by text (not by file) and is append-only, so after files
-    are deleted or their text changes, old entries linger. This removes the ones
-    the current index no longer references.
+    Only ``text`` is read from each payload, and it is hashed on the fly, so the
+    full text never has to be kept in memory at once.
     """
-    client = get_client()
-    live_texts: set[str] = set()
+    live: set[str] = set()
     offset = None
     while True:
         points, offset = client.scroll(
             collection_name=QDRANT_COLLECTION,
             limit=SCROLL_PAGE_SIZE,
             offset=offset,
-            with_payload=True,
+            with_payload=["text"],
             with_vectors=False,
         )
         for point in points:
             text = (point.payload or {}).get("text")
             if text:
-                live_texts.add(text)
+                live.add(text_hash(text))
         if offset is None:
             break
+    return live
 
-    if not CACHE_PATH.exists():
-        return {"cache_before": 0, "cache_after": 0, "removed": 0}
 
-    kept_lines: list[str] = []
-    before = 0
-    with CACHE_PATH.open("r", encoding="utf-8") as handle:
-        for line in handle:
-            if not line.strip():
-                continue
-            before += 1
-            if json.loads(line).get("text") in live_texts:
-                kept_lines.append(line)
-    CACHE_PATH.write_text("".join(kept_lines), encoding="utf-8")
-    return {
-        "cache_before": before,
-        "cache_after": len(kept_lines),
-        "removed": before - len(kept_lines),
-    }
+def prune_cache() -> dict:
+    """Drop cached vectors the current index no longer references.
+
+    The cache is keyed by text hash (not by file), so after files are deleted or
+    their text changes the old rows linger. Deleting them is one indexed
+    ``DELETE`` per batch — no file rewrite, no JSON parse.
+    """
+    cache = get_embedding_cache(CACHE_DB_PATH)
+    return cache.prune(_live_text_hashes(get_client()), record_model())
 
 
 def cache_line_count() -> int:
-    if not CACHE_PATH.exists():
-        return 0
-    with CACHE_PATH.open("r", encoding="utf-8") as handle:
-        return sum(1 for _ in handle)
+    """Number of cached vectors (name kept for the caller's prune threshold)."""
+    return get_embedding_cache(CACHE_DB_PATH).count(record_model())

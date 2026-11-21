@@ -36,21 +36,11 @@ class RetrievedChunk(TypedDict):
     table_rows: NotRequired[int | None]
 
 
-class ExternalSource(TypedDict):
-    title: str
-    url: str
-    section_heading: str
-    score: float
-    breadcrumbs: list[str]
-    doc_type: str
-    text: str
-
-
 class AnswerResult(TypedDict):
     query: str
     answer: str
     context: str
-    sources: list[RetrievedChunk | ExternalSource]
+    sources: list[RetrievedChunk]
 
 
 class RAGState(TypedDict):
@@ -70,15 +60,9 @@ class RAGState(TypedDict):
     section_locked_chunk_ids: NotRequired[list[str]]
     queries: NotRequired[list[str]]  # router's sub-queries (multi-query retrieval)
     retrieved_chunks: NotRequired[list[RetrievedChunk]]
-    relevant_chunks: NotRequired[list[RetrievedChunk]]
-    graded_ok: NotRequired[bool]
-    rewrite_count: NotRequired[int]
     context: NotRequired[str]
-    external_context: NotRequired[str]
     answer: NotRequired[str]
-    sources: NotRequired[list[RetrievedChunk | ExternalSource]]
-    external_sources: NotRequired[list[ExternalSource]]
-    retrieval_ok: NotRequired[bool]
-    retrieval_reason: NotRequired[str]
-    external_ok: NotRequired[bool]
-    external_reason: NotRequired[str]
+    sources: NotRequired[list[RetrievedChunk]]
+    # Web citations for the UI: ``{title, url, snippet}`` dicts, from the
+    # proactive fallback or from LLM ``web_search`` tool calls.
+    external_sources: NotRequired[list[dict]]

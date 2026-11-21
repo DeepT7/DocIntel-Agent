@@ -5,18 +5,16 @@ A local-document intelligence RAG agent for PDF, Office, HTML, Markdown and text
 It converts every supported document to canonical Markdown, turns it into structured
 sections and context-rich chunks, embeds them into a local Qdrant index, and answers
 questions through a LangGraph state machine that combines dense + keyword retrieval
-with an optional grounded web-search fallback.
+with an optional web-search tool the answer model can call on demand.
 
 ```
 data/docs (PDF/DOCX/PPTX/HTML/MD/TXT)  →  canonical Markdown  →  blocks  →  chunks  →  embed  →  Qdrant
                                                                                               │
-       question + chat history  →  condense  →  retrieve  →  judge ────┤
-                                                          │      │
-                                                (good)    │      │ (weak)
-                                                          ▼      ▼
-                                                       answer   external search
-                                                          │      │
-                                                          └──► answer / fallback
+       question + chat history  →  classify ─┬─ chat ─────────────► reply
+                                             └─ (condense) → retrieve → answer
+                                                              │          │
+                                                      score gate   web_search tool
+                                                    (drop weak)     (allow_external)
 ```
 
 > **[PIPELINE.md](PIPELINE.md)** records the pipeline stages and how each one
@@ -38,14 +36,17 @@ data/docs (PDF/DOCX/PPTX/HTML/MD/TXT)  →  canonical Markdown  →  blocks  →
   blocks and repeated template images are filtered out before storage.
 - **Structure-aware chunking** — every chunk carries title + breadcrumbs + section
   heading so retrieved text is self-describing; tables stay atomic with captions.
-- **Incremental indexing** — metadata-only scan, content-hash confirmation, exact-text
-  embedding cache, debounced watcher; only changed files are re-chunked.
+- **Incremental indexing** — metadata-only scan, content-hash confirmation, an
+  embedding cache in SQLite keyed by chunk-text hash, debounced watcher; only changed
+  files are re-chunked.
 - **Document cards & outlines** — one cached card per file (title, summary, keywords,
   canonical section tree) so chat can resolve document/section references.
 - **Hybrid retrieval** — dense vector search (Qdrant) fused with a BM25 keyword
   signal (0.7 semantic / 0.3 keyword).
-- **Grounded fallback** — when internal retrieval is weak, the graph queries Google
-  Search grounding and answers from external context, or declines cleanly.
+- **Web-search tool** — the answer model can call a Tavily-backed `web_search`
+  tool when the documents do not cover the question (off unless `allow_external`).
+- **Deterministic score gate** — retrieval keeps only chunks above a cosine
+  threshold, with no extra LLM grading call.
 - **Multi-turn conversation** — the CLI keeps chat history and a `condense` node
   rewrites each follow-up into a standalone question before retrieval, so pronouns
   and elided references resolve against earlier turns. Single-turn use skips the
@@ -77,19 +78,20 @@ data/docs (PDF/DOCX/PPTX/HTML/MD/TXT)  →  canonical Markdown  →  blocks  →
 │   │   ├── assets.py          # smart visual-asset extraction + filtering
 │   │   ├── chunking.py        # blocks -> section-aware chunks
 │   │   ├── identity.py        # stable file/chunk ids + content hashes
-│   │   ├── qdrant_index.py    # collection schema, embedding cache, upsert/delete
+│   │   ├── qdrant_index.py    # collection schema, embed+upsert, cache prune
 │   │   ├── sync.py            # metadata-first incremental folder sync
 │   │   └── folder.py          # CLI / public ingestion entry point
 │   ├── indexing/
 │   │   ├── scanner.py         # metadata-only folder scan
-│   │   ├── metadata.py        # SQLite file-state cache
+│   │   ├── metadata.py        # SQLite file-state cache (schema incl. embedding_cache)
 │   │   ├── watcher.py         # real-time folder watcher (polling fallback)
 │   │   ├── worker.py          # debounced background index queue
 │   │   ├── pipeline.py        # watcher batch -> index writer
 │   │   ├── manager.py         # per-scope watcher/indexer lifecycle
 │   │   └── content.py         # on-demand raw file reads
 │   ├── retrieval/
-│   │   ├── embeddings.py      # provider-agnostic embeddings + cache
+│   │   ├── embeddings.py      # provider-agnostic embedding client
+│   │   ├── embedding_cache_store.py # SQLite embedding cache (text hash -> vector)
 │   │   ├── store.py           # embedded/local Qdrant client
 │   │   └── retrieve.py        # vector_search + hybrid_search
 │   ├── reasoning/
@@ -103,7 +105,7 @@ data/docs (PDF/DOCX/PPTX/HTML/MD/TXT)  →  canonical Markdown  →  blocks  →
 ├── data/
 │   ├── docs/                  # source documents (PDF/DOCX/PPTX/HTML/MD/TXT)
 │   ├── eval/questions.json    # hand-curated gold questions
-│   └── index/                 # metadata.sqlite3, embedding cache, registry/insights, assets/
+│   └── index/                 # metadata.sqlite3 (file state + embedding cache), registry/insights, assets/
 ├── output/                    # local Qdrant storage + evaluation reports
 ├── tests/
 ├── requirements.txt
@@ -132,11 +134,11 @@ Create a `.env` in the project root. Only the keys for the providers you use are
 
 | Variable | Purpose | Default |
 | --- | --- | --- |
-| `GEMINI_API_KEY` / `API_KEY` | Gemini access: Google Search grounding, Gemini embeddings/generation | — |
+| `GEMINI_API_KEY` / `API_KEY` | Gemini embeddings (when `EMBEDDING_PROVIDER=gemini`) | — |
+| `TAVILY_API_KEY` | Tavily web search backing the `web_search` tool | — |
 | `OPENROUTER_API_KEY` | OpenRouter embeddings + generation | — |
 | `EMBEDDING_PROVIDER` | `gemini` or `openrouter` | `openrouter` |
 | `OPENROUTER_EMBEDDING_MODEL` | Embedding model on OpenRouter | `google/gemini-embedding-2` |
-| `GENERATION_PROVIDER` | `gemini` or `openrouter` | `openrouter` |
 | `OPENROUTER_GENERATION_MODELS` | Comma-separated fallback chain, tried in order | Nemotron / Ling free models |
 | `LANGFUSE_PUBLIC_KEY` | Enables tracing when set (with secret key) | — |
 | `LANGFUSE_SECRET_KEY` | Enables tracing when set (with public key) | — |
@@ -161,6 +163,10 @@ environment or `.env`, nesting groups with a double underscore:
     DOCINTEL_RETRIEVAL__DEFAULT_TOP_K=10 uvicorn app.server.main:app --port 8756
     DOCINTEL_EMBEDDINGS__RETRYABLE_STATUS_CODES=429,500,503
 
+Start the server from the repository root (module form uses dots, never slashes):
+
+    uvicorn app.server.main:app --port 8756    # hoặc: python -m app.server.main
+
 Key groups (see each file for the full list and defaults):
 
 - `paths.py`: `data_dir`, `docs_dir`, `index_dir`, `state_path`
@@ -173,11 +179,12 @@ Key groups (see each file for the full list and defaults):
 - `store.py`: `qdrant_url`, `qdrant_path`, `collection` (`docs_local`),
   `hybrid_prefetch_limit`, `scroll_page_size`, ...
 - `retrieval.py`: `default_top_k` (5), `ask_top_k` (8), `reference_penalty`, ...
-- `generation.py`: `default_model` (`gemini-3.5-flash`, grounded web search),
-  `generation_provider`, model chains, retry/cooldown, token budgets
-  (`MAX_TOKENS`), history windows
+- `generation.py`: model chains, retry/cooldown, token budgets (`MAX_TOKENS`),
+  history windows
+- `websearch.py`: `tavily_api_key`, `search_depth` (`basic`), `max_results` (5),
+  `result_max_chars`, `timeout`
 - `graph.py`: reasoning-graph caps and gates (`max_section_docs`,
-  `max_section_chunks`, `grade_skip_threshold`, `max_rewrites`, ...)
+  `max_section_chunks`, `score_threshold`, ...)
 - `capabilities.py`, `state.py`: card/insight/workspace budgets and session limits
 
 The old flat imports (`from app.core.config import DEFAULT_TOP_K`) still work
@@ -212,10 +219,20 @@ Every supported file is converted to canonical Markdown first (MarkItDown for
 `.docx` / `.pptx` / `.html` / `.txt`, pymupdf4llm for `.pdf`, read as-is for
 `.md`), then parsed into ordered blocks and chunked. The sync is incremental:
 metadata diffs and content hashes limit re-chunking/re-embedding to files that
-really changed. Embeddings are cached by exact chunk text.
+really changed. Embeddings are cached in SQLite by chunk-text hash
+(`embedding_cache` table in `data/index/metadata.sqlite3`), so a re-index only reads
+back the vectors it needs instead of loading the whole cache into memory.
 
-Use `--reset` to rebuild the collection from scratch and `--prune-cache` to drop
-embedding-cache entries no longer referenced by the index.
+Use `--reset` to rebuild the collection from scratch. Cached embeddings that the
+index no longer references are pruned automatically at the end of a sync, once the
+cache has grown past `live_points * 1.5 + 200` rows.
+
+Older builds kept that cache in `data/index/embeddings_cache.jsonl`. It is imported
+once — idempotently — with:
+
+```bash
+python -m app.scripts.migrate_embedding_cache          # add --delete-jsonl to remove the old file
+```
 
 Visual assets are extracted automatically for each changed PDF/DOCX/PPTX and
 stored under `data/index/assets/<file_id>/`. To run only that stage:
@@ -239,7 +256,7 @@ that rewrite changes the query the CLI prints it as `↳ Truy vấn độc lập
 | --- | --- |
 | `exit` / `quit` / `:q` | Leave the CLI |
 | `:reset` / `reset` / `clear` | Clear conversation history and start a new topic |
-| `:web` | Toggle web search (Google Search grounding) on/off |
+| `:web` | Toggle web search (Tavily) on/off |
 | `:think` | Toggle thinking mode (model reasoning) on/off |
 
 ### Answer options (web + CLI + API)
@@ -248,8 +265,8 @@ Two per-question options are exposed on every surface; both default to **off**:
 
 | Option | API field | Effect |
 | --- | --- | --- |
-| **Web search** | `allow_external` | When local retrieval is weak, allow a Gemini Google-Search-grounded lookup instead of declining. Off keeps answers strictly local. |
-| **Think** | `thinking` | Let the answer model reason before answering. Slower and more expensive, but better on multi-step/comparison questions. Router/grader helpers stay non-thinking. |
+| **Web search** | `allow_external` | Lets the answer model call the Tavily `web_search` tool when the documents are not enough. Off keeps answers strictly local. |
+| **Think** | `thinking` | Let the answer model reason before answering. Slower and more expensive, but better on multi-step/comparison questions. Router/condense helpers stay non-thinking. |
 
 In the web UI, the **Tools ▾** button (left of the send arrow) opens a menu with
 **Web search** and **Think**. The button label shows the active modes
@@ -305,16 +322,12 @@ missing entries. The aggregated report is written to `output/answer_eval/report.
 
 | Node | Role |
 | --- | --- |
+| `classify` | Routes to `chat`, `workspace`, `followup` or `question` |
 | `condense` | Rewrites a follow-up into a standalone query using `chat_history` (no-op without history) |
-| `retrieve` | `hybrid_search` over Qdrant, top-k |
-| `judge` | Accepts retrieval when the top fused score ≥ `0.1` |
-| `answer` | Generates an answer from internal context only |
-| `external_search` | Gemini + Google Search grounding for weak retrieval |
-| `answer_with_fallback` | Generates from internal + external context combined |
-| `fallback` | Declines gracefully when nothing is usable |
+| `retrieve` | `hybrid_search` over Qdrant, top-k, then drops chunks below `SCORE_THRESHOLD` (locked/section chunks always kept) |
+| `answer` | Generates the answer, with a bounded tool loop (`read_raw_table`, and `web_search` when `allow_external`) |
 
-Conditional routing: `condense → retrieve`, then `judge → answer | external_search`,
-then `external_search → answer_with_fallback | fallback`.
+Routing: `classify → chat | workspace | (condense) → retrieve → answer`.
 
 Every node is wrapped in an optional Langfuse span; when tracing is off the helpers
 are no-ops.
@@ -363,8 +376,8 @@ and scores it with an LLM judge on three axes:
 
 - Ingestion is scoped to one local folder. Standalone spreadsheets `.xlsx` /
   `.csv` / `.tsv`, images and source-code files are skipped by the scanner.
-- `external_search_node` always uses Gemini with Google Search grounding, since
-  OpenRouter does not expose that tool — hence `DEFAULT_MODEL` stays Gemini-only.
+- Web search is a single path: the Tavily-backed `web_search` tool
+  (`TAVILY_API_KEY`) that the answer model may call when `allow_external` is on.
 - Files in `data/` and `output/` are derived artifacts and safe to regenerate by
   re-running the pipeline stages in order.
 
@@ -418,7 +431,7 @@ services, and governance.
 
 - [ ] **Serving layer** — FastAPI (`/ingest`, streaming `/query`), Pydantic schemas, Docker + compose
 - [x] **Answer-level evaluation** — faithfulness, groundedness, citation accuracy; LLM-as-judge
-- [ ] **Agentic retrieval** — retrieval as a tool, grade → rewrite → re-retrieve loop
+- [x] **Agentic retrieval** — slim `classify → (condense) → retrieve → answer` graph with a deterministic score gate and a `web_search` tool
 - [ ] **CI quality gate** — pytest + eval thresholds to block regressions
 - [ ] **Production hardening** — Redis cache, rate limiting, guardrails / prompt-injection defence
 - [ ] **Web-source ingestion** — crawl/import web pages on top of the local-folder pipeline

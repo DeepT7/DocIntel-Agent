@@ -1,0 +1,397 @@
+"""Tests for the tool registry schema and the bounded tool loop in ``answer_node``."""
+
+import json
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from app.ingestion.raw_assets import table_id_for
+from app.tools import ToolContext
+from app.tools.registry import execute_tool, get_openai_tools
+
+FILE_ID = "e" * 32
+
+
+def _raw_table(table_id: str, rows: list[list[str]]) -> dict:
+    return {
+        "table_id": table_id,
+        "file_id": FILE_ID,
+        "path": "doc.md",
+        "section_id": "s1",
+        "breadcrumb": "Results",
+        "caption": "Table 1: Costs",
+        "table_number": "1",
+        "headers": rows[0] if rows else [],
+        "rows": rows,
+        "row_count": max(len(rows) - 1, 0),
+        "col_count": len(rows[0]) if rows else 0,
+    }
+
+
+def _table_chunk(table_id: str) -> dict:
+    return {
+        "chunk_id": "chunk:1",
+        "chunk_type": "table_stub",
+        "asset_id": table_id,
+        "text": (
+            "[Document: doc.md | Section: Results]\n\n"
+            "[TABLE STUB | ID: " + table_id + "]\n"
+            "Caption: Table 1: Costs\n"
+            "Columns: Item, Cost\n"
+            "Row Entities: alpha, beta\n"
+            "Total Rows: 2"
+        ),
+        "title": "doc",
+        "url": "doc.md",
+        "section_id": "s1",
+        "section_titles": ["Results"],
+        "section_heading": "Results",
+        "caption": "Table 1: Costs",
+        "table_number": "1",
+        "headers": ["Item", "Cost"],
+        "row_count": 2,
+    }
+
+
+class ToolSchemaTest(unittest.TestCase):
+    def test_read_raw_table_schema_is_openai_shaped(self):
+        tools = get_openai_tools()
+        names = [tool["function"]["name"] for tool in tools]
+        self.assertIn("read_raw_table", names)
+
+        spec = next(t for t in tools if t["function"]["name"] == "read_raw_table")
+        self.assertEqual(spec["type"], "function")
+        function = spec["function"]
+        self.assertTrue(function["description"])
+
+        params = function["parameters"]
+        self.assertEqual(params["type"], "object")
+        self.assertIn("asset_id", params["properties"])
+        self.assertIn("asset_id", params["required"])
+        self.assertEqual(params["properties"]["asset_id"]["type"], "string")
+        # Optional tuning arguments must not be required.
+        self.assertNotIn("row_keyword", params["required"])
+        self.assertNotIn("limit", params["required"])
+
+        # Schema must survive JSON round-trip (providers serialize it).
+        json.loads(json.dumps(spec))
+
+    def test_disabled_tools_are_not_advertised(self):
+        names = [tool["function"]["name"] for tool in get_openai_tools()]
+        self.assertNotIn("view_image", names)
+
+
+class ExecuteToolTest(unittest.TestCase):
+    def test_execute_tool_returns_table_rows(self):
+        table_id = table_id_for(FILE_ID, "s1", 0)
+        raw = _raw_table(table_id, [["Item", "Cost"], ["alpha", "1"]])
+        ctx = ToolContext(index_dir=Path("."))
+        with patch(
+            "app.tools.builtin.table_tools.read_raw_table", return_value=raw
+        ):
+            output = execute_tool(
+                "read_raw_table", json.dumps({"asset_id": table_id}), ctx
+            )
+        self.assertIn("alpha", output)
+        self.assertIn("1", output)
+
+    def test_execute_tool_reports_unknown_tool(self):
+        output = execute_tool("no_such_tool", "{}", ToolContext(index_dir=Path(".")))
+        self.assertIn("error", output)
+
+    def test_execute_tool_reports_bad_json(self):
+        output = execute_tool(
+            "read_raw_table", "{not json", ToolContext(index_dir=Path("."))
+        )
+        self.assertIn("error", output)
+
+
+class AnswerNodeToolLoopTest(unittest.TestCase):
+    def _run(self, tool_responses, chunk, **kwargs):
+        from app.reasoning.answer_nodes import answer_node
+
+        captured = {"contexts": []}
+
+        def fake_generate_answer(query, context, thinking=False):
+            captured["contexts"].append(context)
+            return "fallback answer"
+
+        with patch(
+            "app.reasoning.answer_nodes._generate_with_tools",
+            side_effect=tool_responses,
+        ) as mocked, patch(
+            "app.reasoning.answer_nodes.generate_answer",
+            side_effect=fake_generate_answer,
+        ):
+            result = answer_node(
+                {"query": "What is the cost of alpha in Table 1?", "retrieved_chunks": [chunk]}
+            )
+        return result, captured, mocked
+
+    def test_zero_tool_call_path_answers_in_one_round(self):
+        table_id = table_id_for(FILE_ID, "s1", 0)
+        raw = _raw_table(table_id, [["Item", "Cost"], ["alpha", "1"]])
+        responses = [{"ok": True, "content": "alpha costs 1.", "tool_calls": []}]
+
+        with patch(
+            "app.tools.builtin.table_tools.read_raw_table", return_value=raw
+        ):
+            result, captured, mocked = self._run(responses, _table_chunk(table_id))
+
+        self.assertEqual(result["answer"], "alpha costs 1.")
+        self.assertEqual(mocked.call_count, 1)
+        self.assertEqual(captured["contexts"], [])
+        # Auto-hydration already inlined the rows for a small table.
+        self.assertIn("| alpha | 1 |", result["context"])
+
+    def test_tool_call_path_invokes_read_raw_table_then_answers(self):
+        table_id = table_id_for(FILE_ID, "s1", 0)
+        raw = _raw_table(table_id, [["Item", "Cost"], ["alpha", "1"]])
+        responses = [
+            {
+                "ok": True,
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                            "name": "read_raw_table",
+                            "arguments": json.dumps({"asset_id": table_id}),
+                        },
+                    }
+                ],
+            },
+            {"ok": True, "content": "alpha costs 1.", "tool_calls": []},
+        ]
+
+        with patch(
+            "app.tools.builtin.table_tools.read_raw_table", return_value=raw
+        ):
+            result, captured, mocked = self._run(responses, _table_chunk(table_id))
+
+        self.assertEqual(result["answer"], "alpha costs 1.")
+        self.assertEqual(mocked.call_count, 2)
+        self.assertEqual(captured["contexts"], [])
+        # The second call must carry the tool result in the message list.
+        second_messages = mocked.call_args_list[1].args[0]
+        roles = [m["role"] for m in second_messages]
+        self.assertIn("tool", roles)
+        tool_message = next(m for m in second_messages if m["role"] == "tool")
+        self.assertEqual(tool_message["tool_call_id"], "call_1")
+        self.assertIn("alpha", tool_message["content"])
+
+    def test_provider_without_tool_support_falls_back_to_plain_generation(self):
+        table_id = table_id_for(FILE_ID, "s1", 0)
+        raw = _raw_table(table_id, [["Item", "Cost"], ["alpha", "1"]])
+        responses = [
+            {"ok": False, "content": "", "tool_calls": [], "error": "400 tools unsupported"}
+        ]
+
+        with patch(
+            "app.tools.builtin.table_tools.read_raw_table", return_value=raw
+        ):
+            result, captured, mocked = self._run(responses, _table_chunk(table_id))
+
+        self.assertEqual(mocked.call_count, 1)
+        self.assertEqual(len(captured["contexts"]), 1)
+        self.assertEqual(result["answer"], "fallback answer")
+        # Auto-hydration still produced the inline rows for the fallback prompt.
+        self.assertIn("| alpha | 1 |", captured["contexts"][0])
+
+
+class AnswerNodeWebFallbackTest(unittest.TestCase):
+    SEARCH_RESULT = {
+        "ok": True,
+        "error": "",
+        "results": [
+            {
+                "title": "Alpha costs",
+                "url": "https://example.com/alpha",
+                "content": "Alpha costs 1 euro.",
+            }
+        ],
+    }
+
+    def _run(self, state, responses=None):
+        from app.reasoning.answer_nodes import answer_node
+
+        responses = responses or [
+            {"ok": True, "content": "alpha costs 1 euro.", "tool_calls": []}
+        ]
+
+        def fake_generate_answer(query, context, thinking=False):
+            return "fallback answer"
+
+        with patch(
+            "app.reasoning.answer_nodes.tavily_search", return_value=self.SEARCH_RESULT
+        ) as search, patch(
+            "app.reasoning.answer_nodes._generate_with_tools",
+            side_effect=responses,
+        ) as mocked, patch(
+            "app.reasoning.answer_nodes.generate_answer",
+            side_effect=fake_generate_answer,
+        ):
+            result = answer_node(state)
+        return result, search, mocked
+
+    def test_empty_retrieval_searches_web_proactively(self):
+        result, search, mocked = self._run(
+            {"query": "alpha cost", "retrieved_chunks": [], "allow_external": True}
+        )
+
+        search.assert_called_once_with("alpha cost")
+        self.assertEqual(len(result["external_sources"]), 1)
+        self.assertEqual(
+            result["external_sources"][0],
+            {
+                "title": "Alpha costs",
+                "url": "https://example.com/alpha",
+                "snippet": "Alpha costs 1 euro.",
+            },
+        )
+        self.assertIn("Alpha costs 1 euro.", result["context"])
+        self.assertEqual(result["answer"], "alpha costs 1 euro.")
+        # web_search must not be advertised again in the same turn.
+        advertised = [t["function"]["name"] for t in mocked.call_args_list[0].args[1]]
+        self.assertNotIn("web_search", advertised)
+
+    def test_no_search_when_external_disabled(self):
+        result, search, mocked = self._run(
+            {"query": "alpha cost", "retrieved_chunks": [], "allow_external": False}
+        )
+
+        search.assert_not_called()
+        self.assertEqual(result["external_sources"], [])
+        self.assertEqual(result["answer"], "alpha costs 1 euro.")
+        advertised = [t["function"]["name"] for t in mocked.call_args_list[0].args[1]]
+        self.assertNotIn("web_search", advertised)
+
+    def test_no_search_when_chunks_retrieved(self):
+        result, search, mocked = self._run(
+            {
+                "query": "alpha cost",
+                "retrieved_chunks": [{"chunk_id": "c1", "text": "local text"}],
+                "allow_external": True,
+            }
+        )
+
+        search.assert_not_called()
+        self.assertEqual(result["external_sources"], [])
+        # With chunks present, web_search stays available to the LLM.
+        advertised = [t["function"]["name"] for t in mocked.call_args_list[0].args[1]]
+        self.assertIn("web_search", advertised)
+
+    def test_llm_web_search_call_populates_external_sources(self):
+        from app.reasoning import answer_nodes
+
+        responses = [
+            {
+                "ok": True,
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call_web",
+                        "type": "function",
+                        "function": {
+                            "name": "web_search",
+                            "arguments": json.dumps({"query": "alpha cost"}),
+                        },
+                    }
+                ],
+            },
+            {"ok": True, "content": "alpha costs 1 euro.", "tool_calls": []},
+        ]
+        tool_output = json.dumps(self.SEARCH_RESULT)
+        captured = {}
+
+        with patch(
+            "app.reasoning.answer_nodes._generate_with_tools",
+            side_effect=responses,
+        ) as mocked, patch(
+            "app.reasoning.answer_nodes.execute_tool", return_value=tool_output
+        ):
+            result = answer_nodes.answer_node(
+                {
+                    "query": "alpha cost",
+                    "retrieved_chunks": [{"chunk_id": "c1", "text": "local text"}],
+                    "allow_external": True,
+                }
+            )
+            captured["mocked"] = mocked
+
+        self.assertEqual(
+            result["external_sources"],
+            [
+                {
+                    "title": "Alpha costs",
+                    "url": "https://example.com/alpha",
+                    "snippet": "Alpha costs 1 euro.",
+                }
+            ],
+        )
+        # The LLM still receives the raw tool output.
+        second_messages = mocked.call_args_list[1].args[0]
+        tool_message = next(m for m in second_messages if m["role"] == "tool")
+        self.assertIn("Alpha costs", tool_message["content"])
+        self.assertEqual(result["answer"], "alpha costs 1 euro.")
+
+    def test_failed_search_degrades_to_empty_context(self):
+        with patch(
+            "app.reasoning.answer_nodes.tavily_search",
+            return_value={"ok": False, "results": [], "error": "no key"},
+        ):
+            from app.reasoning.answer_nodes import answer_node
+
+            with patch(
+                "app.reasoning.answer_nodes._generate_with_tools",
+                return_value={"ok": True, "content": "no answer", "tool_calls": []},
+            ):
+                result = answer_node(
+                    {"query": "alpha cost", "retrieved_chunks": [], "allow_external": True}
+                )
+
+        self.assertEqual(result["external_sources"], [])
+        self.assertEqual(result["answer"], "no answer")
+
+    def test_duplicate_web_calls_dedup_by_url(self):
+        from app.reasoning import answer_nodes
+
+        responses = [
+            {
+                "ok": True,
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": f"call_{i}",
+                        "type": "function",
+                        "function": {
+                            "name": "web_search",
+                            "arguments": json.dumps({"query": "alpha cost"}),
+                        },
+                    }
+                    for i in range(2)
+                ],
+            },
+            {"ok": True, "content": "done", "tool_calls": []},
+        ]
+        with patch(
+            "app.reasoning.answer_nodes._generate_with_tools",
+            side_effect=responses,
+        ), patch(
+            "app.reasoning.answer_nodes.execute_tool",
+            return_value=json.dumps(self.SEARCH_RESULT),
+        ):
+            result = answer_nodes.answer_node(
+                {
+                    "query": "alpha cost",
+                    "retrieved_chunks": [{"chunk_id": "c1", "text": "local text"}],
+                    "allow_external": True,
+                }
+            )
+
+        self.assertEqual(len(result["external_sources"]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

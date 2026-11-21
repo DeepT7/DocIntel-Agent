@@ -9,8 +9,8 @@ from unittest.mock import patch
 from app.capabilities.registry import _structural_fields
 from app.ingestion.chunking import build_chunks_for_file
 from app.ingestion.raw_assets import load_tables, save_tables, table_id_for
-from app.reasoning.answer import format_context
-from app.reasoning.table_tools import (
+from app.reasoning.formatting import format_context
+from app.tools.builtin.table_tools import (
     extract_table_references,
     hydrate_table_stubs,
     read_raw_table_tool,
@@ -110,7 +110,7 @@ class HydrationTest(unittest.TestCase):
         table_id = table_id_for(FILE_ID, "s1", 0)
         raw = _raw_table(table_id, [["Item", "Cost"], ["alpha", "1"]])
         with patch(
-            "app.reasoning.table_tools.read_raw_table", return_value=raw
+            "app.tools.builtin.table_tools.read_raw_table", return_value=raw
         ):
             chunks = hydrate_table_stubs([_table_chunk(table_id)])
         context = format_context(chunks)
@@ -121,7 +121,7 @@ class HydrationTest(unittest.TestCase):
         table_id = table_id_for(FILE_ID, "s1", 0)
         raw = _raw_table(table_id, [], content="| A | B |")
         with patch(
-            "app.reasoning.table_tools.read_raw_table", return_value=raw
+            "app.tools.builtin.table_tools.read_raw_table", return_value=raw
         ):
             chunks = hydrate_table_stubs([_table_chunk(table_id)])
         self.assertEqual(chunks[0]["text"], _table_chunk(table_id)["text"])
@@ -129,7 +129,7 @@ class HydrationTest(unittest.TestCase):
 
     def test_missing_raw_table_keeps_the_stub(self):
         table_id = table_id_for(FILE_ID, "s1", 0)
-        with patch("app.reasoning.table_tools.read_raw_table", return_value=None):
+        with patch("app.tools.builtin.table_tools.read_raw_table", return_value=None):
             chunks = hydrate_table_stubs([_table_chunk(table_id)])
         self.assertEqual(chunks[0]["text"], _table_chunk(table_id)["text"])
 
@@ -236,16 +236,19 @@ class AnswerNodeInjectionTest(unittest.TestCase):
             return "alpha costs 1."
 
         with patch(
-            "app.reasoning.table_tools.read_raw_table", return_value=raw
+            "app.tools.builtin.table_tools.read_raw_table", return_value=raw
         ), patch(
-            "app.reasoning.rag_graph.generate_answer", side_effect=fake_generate_answer
+            "app.reasoning.answer_nodes._generate_with_tools",
+            return_value={"ok": False, "content": "", "tool_calls": [], "error": "offline"},
+        ), patch(
+            "app.reasoning.answer_nodes.generate_answer", side_effect=fake_generate_answer
         ):
-            from app.reasoning.rag_graph import answer_node
+            from app.reasoning.answer_nodes import answer_node
 
             result = answer_node(
                 {
                     "query": "What is the cost of alpha in Table 1?",
-                    "relevant_chunks": [chunk],
+                    "retrieved_chunks": [chunk],
                 }
             )
 
@@ -263,13 +266,13 @@ class AnswerNodeInjectionTest(unittest.TestCase):
             return "alpha costs 1."
 
         with patch(
-            "app.reasoning.table_tools.read_raw_table", return_value=raw
+            "app.tools.builtin.table_tools.read_raw_table", return_value=raw
         ), patch(
-            "app.reasoning.answer.vector_search", return_value=[chunk]
+            "app.reasoning.answering.vector_search", return_value=[chunk]
         ), patch(
-            "app.reasoning.answer.generate_answer", side_effect=fake_generate
+            "app.reasoning.answering.generate_answer", side_effect=fake_generate
         ):
-            from app.reasoning.answer import answer_question
+            from app.reasoning.answering import answer_question
 
             result = answer_question("What is the cost of alpha?")
 

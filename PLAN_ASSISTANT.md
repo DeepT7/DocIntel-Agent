@@ -37,7 +37,7 @@ Mọi bề mặt **chia sẻ một lõi**: cùng scope (folder), index Qdrant, l
 Một process Python
  ├─ app/ (lõi)
  │   ├─ ingestion/   extract · folder(sync, chunk, root payload)
- │   ├─ retrieval/   retrieve(hybrid + scope) · embeddings · store
+ │   ├─ retrieval/   retrieve(hybrid + scope) · embeddings · embedding_cache_store · store
  │   ├─ reasoning/   answer(_generate) · rag_graph
  │   ├─ capabilities/  sources · sync · ask · insights
  │   ├─ jobs.py      job nền + status
@@ -65,14 +65,15 @@ Một process Python
 ```
 app/core/scope.py            normalize_root
 app/core/sections.py         canonical section tree: section_id/ancestors + render
-app/core/prompts.py          answer/condense/grade/rewrite/judge + insight
+app/core/prompts.py          answer (system/user + manifest) / condense / classify / judge / insight
 app/ingestion/folder.py      sync_folder, chunk, materialized section paths (INDEX_VERSION=12)
 app/retrieval/retrieve.py    vector_search(scope, paths) · section_chunks(section_id/ancestors)
 app/retrieval/store.py       Qdrant client dùng chung (1 owner)
+app/retrieval/embedding_cache_store.py  embedding cache SQLite (text hash -> float32 BLOB)
 app/capabilities/sources.py  list_sources(scope)
 app/capabilities/sync.py     sync(scope)
 app/capabilities/ask.py      ask(scope, query, history, allow_external, doc_paths)
-app/capabilities/workspace.py list_files(scope)
+app/capabilities/workspace.py list_files(scope)  # nguồn của <available_documents>
 app/capabilities/insights.py summarize_source / get_insight / list_insights
 app/reasoning/rag_graph.py   run_rag(query, history, scope, doc_paths, allow_external)
 app/jobs.py                  submit / get / list_jobs
@@ -115,9 +116,8 @@ app/server/main.py           FastAPI + trang Main HTML
 **B2. Hỏi đáp trên folder (RAG đa lượt)**
 ```
 POST /api/ask {query} (history từ session)
- → run_rag(scope): condense(có history) → retrieve(scope) → grade
-   → yếu: rewrite 1 lần → grade lại
-   → allow_external=false (mặc định) → fallback trung thực
+ → run_rag(scope): (condense nếu có history) → retrieve(scope) → score gate → answer
+   → allow_external=false (mặc định): không có tool web_search → trả lời từ nguồn nội bộ
    → answer + sources
  → append_turn vào session
 ```
@@ -157,9 +157,12 @@ Chỉ mở **một** tiến trình dùng Qdrant tại một thời điểm.
 - `INDEX_VERSION=9` buộc re-upsert payload có `root` (dense tái dùng cache, không re-embed).
 - Qdrant embedded chỉ một process: mọi truy cập qua `app/retrieval/store.get_client()`.
 - Insight cache ở `data/index/insights/<root_key>_<file_key>.json`, invalidate theo `file_hash`; ngắn 1 pass, dài map-reduce (`SINGLE_PASS_CHARS`, `MAP_GROUP_CHARS`).
+- Embedding cache nằm trong SQLite (`embedding_cache` trong `data/index/metadata.sqlite3`), key `(sha256(chunk text), model)`, vector `float32` BLOB. Tra theo lô `IN (...)` nên chỉ đọc vector của lượt index hiện tại — RAM không tăng theo kích thước corpus. Prune = `DELETE` theo lô, ngưỡng `live_points * 1.5 + 200`. Cache JSONL cũ (`embeddings_cache.jsonl`) đã migrate bằng `python -m app.scripts.migrate_embedding_cache` rồi xoá.
 - Jobs = thread + dict trong process (đủ MVP); thay queue thật khi cần.
 
-**Intent routing (chat / followup / question / workspace)**: mỗi lượt qua `classify_node` — utility model phân loại (đa ngữ, không liệt kê từ khoá). `chat` → `chat_node`; `workspace` → `workspace_node` (liệt kê file, **không** retrieval); `followup` → condense → retrieval trong hội thoại; `question` → retrieval **toàn folder** (bỏ condense). Fail-safe → `question`. Pattern LlamaIndex RouterQueryEngine / semantic router; zero-cost: thay embedding router. `workspace` dùng `capabilities/workspace.py:list_files`.
+**Intent routing (chat / followup / question)**: mỗi lượt qua `classify_node` — utility model phân loại (đa ngữ, không liệt kê từ khoá). `chat` → `chat_node` (không retrieval); `followup` → condense → retrieval trong hội thoại; `question` → retrieval **toàn folder** (bỏ condense). Fail-safe → `question`. Pattern LlamaIndex RouterQueryEngine / semantic router.
+
+**File manifest trong mỗi lượt answer**: `answer_node` đọc `list_files(scope)` và chèn danh sách tên file vào **user message**, ngay dưới `<context>` và trên câu hỏi (`<available_documents>`). Nhờ đó "có bao nhiêu file" / "liệt kê file" được trả lời từ metadata mà không route sang node riêng và không tốn thêm LLM call; retrieval vẫn chạy. System prompt nói rõ danh sách là **metadata**, không phải bằng chứng nội dung. Nhánh `workspace` cũ (node + intent + `build_workspace_answer`) đã bỏ; `capabilities/workspace.py:list_files` vẫn là nguồn dữ liệu.
 
 **Cô lập hội thoại (IMP-003)**: state hai cấp — app-level (`scope`, `recent`, `excluded_docs`) và conversation-level (`conversations[conv_id]` với `messages`, `active_docs`, `primary_docs`, `last_used_docs`). `new_conversation()` tạo id mới rỗng; mỗi `/api/ask` mang `conversation_id` → `last_used_docs` **per-conversation**, không rò rỉ. `set_scope` reset chat đang mở + working set mọi chat (path thuộc folder cũ). **Graph không đọc `app_state`**: `main.ask` nạp theo `conv_id` rồi truyền vào `run_rag` (DI qua `RAGState`); node chỉ đọc `state`.
 
@@ -183,11 +186,11 @@ Chọn theo **nội dung** (file_name + title + summary). `rewritten_queries` (E
 2. Thẻ lưu `outline_tree`; đọc từ **RAM cache**, không scroll Qdrant.
 3. Khi có `doc_paths`, resolver chạy **per-document** (tối đa 3 tài liệu/lượt): `resolve_section` trả **danh sách `section_id`** (cha hoặc nhiều mục). Gate `_looks_like_section_query` chỉ gọi khi query thật sự chỉ mục. Tín hiệu **độc lập ngôn ngữ**: số mục `4.1`/`A.1`, số khớp `section_number` (`chapitre 4`, `Abschnitt 4`, `第4章`, `4장`), hoặc khớp title nhiều từ. Từ khóa `section/mục/chương` chỉ accelerator. Resolver trả `is_section_request`; số dùng làm đơn vị/version/ngày/% (`5.2 seconds`, `version 2.0`, `12%`, `cross-section`) → `false`, không lock. Câu hỏi nội dung chung không bị khoá mục.
 4. `section_chunks` lọc `section_ancestors` bằng `MatchAny`: mục con → đúng nhánh (+ bảng); mục cha → **toàn cây con** (kể cả cha không có text; trước đây trả 0); nhiều mục → `MatchAny(any=[s3, s4])`.
-5. Chunk từ section đánh dấu `section_locked_chunk_ids`; `grade_node` chỉ chấm phần vector còn lại (multi-doc: mục khoá đi thẳng). Đã gỡ `MatchValue(section_heading)` và `heading_search`/`_heading_matches`.
+5. Chunk từ section đánh dấu `section_locked_chunk_ids`; `retrieve_node` chỉ lọc ngưỡng điểm cho phần vector còn lại (mục khoá / "Table N" đi thẳng). Đã gỡ `MatchValue(section_heading)` và `heading_search`/`_heading_matches`.
 
 **Small-to-big**: sau retrieval, mở rộng mỗi chunk trúng ra **cả mục của nó** (`section_chunks` exact, `include_descendants=False`) trước khi trả lời — fix "PDF có thông tin mà không trả lời được".
 
-**Q&A local-first**: `/api/ask` mặc định `allow_external=false` → retrieval yếu trả lời trung thực, **không gửi query lên web**. Bật external (Google Search grounding qua Gemini) khi `allow_external=true`.
+**Q&A local-first**: `/api/ask` mặc định `allow_external=false` → retrieval yếu trả lời trung thực, **không gửi query lên web**. Bật external (Tavily web search) khi `allow_external=true`.
 
-- `rag_graph` import **không bắt buộc** `GEMINI_API_KEY` (client lazy); Gemini chỉ cho external search → Q&A nội bộ chạy hoàn toàn bằng OpenRouter.
+- `rag_graph` import **không bắt buộc** `TAVILY_API_KEY` (thiếu key chỉ trả lỗi mềm cho external search) → Q&A nội bộ chạy hoàn toàn bằng OpenRouter.
 - Dev embedded Qdrant: tránh `--reload` (mỗi reload mở lại storage). `sources` rỗng → `POST /api/sync`. Ổn định hơn: bỏ `--reload` hoặc Qdrant server mode.

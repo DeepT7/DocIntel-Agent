@@ -6,8 +6,8 @@ import unittest
 from pathlib import Path
 
 from app.ingestion.raw_assets import image_id_for, read_raw_image
-from app.reasoning.answer import format_context
-from app.reasoning.image_tools import hydrate_image_stubs, view_image
+from app.reasoning.formatting import format_context
+from app.tools.builtin.image_tools import hydrate_image_stubs, view_image
 
 FILE_ID = "e" * 32
 

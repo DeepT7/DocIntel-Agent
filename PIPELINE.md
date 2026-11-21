@@ -6,8 +6,9 @@ description of the pipeline, not a usage guide (setup and commands live in
 `README.md`).
 
 - Ingestion / indexing: `app/ingestion/folder.py`, `app/ingestion/extract.py`, `app/ingestion/assets.py`, `app/ingestion/chunking.py`, `app/ingestion/raw_assets.py`
-- Retrieval: `app/retrieval/retrieve.py`, `app/retrieval/embeddings.py`, `app/retrieval/store.py`
-- Reasoning: `app/reasoning/rag_graph.py`, `app/reasoning/answer.py`, `app/reasoning/table_tools.py`, `app/reasoning/image_tools.py`, `app/core/prompts.py`
+- Retrieval: `app/retrieval/retrieve.py`, `app/retrieval/embeddings.py`, `app/retrieval/embedding_cache_store.py`, `app/retrieval/store.py`
+- Reasoning: `app/reasoning/rag_graph.py`, `app/reasoning/answer.py`, `app/core/prompts.py`
+- Tools: `app/tools/base.py`, `app/tools/registry.py`, `app/tools/builtin/table_tools.py`, `app/tools/builtin/image_tools.py`
 - Evaluation: `app/evaluation/run_eval.py`, `app/evaluation/answer_eval.py`
 
 ---
@@ -39,16 +40,12 @@ flowchart TD
 
     subgraph ONLINE["ONLINE — answer a question"]
         Q1["7 · Retrieve<br/>hybrid dense + BM25 (RRF)<br/>+ table_number filter"]
-        Q2{"8 · Grade<br/>confident enough?"}
-        Q3["8a · Rewrite query"]
-        Q4["8b · External search<br/>Gemini + Google grounding"]
-        Q5["9 · Answer<br/>hydrate table stubs -> prompt"]
+        Q2["8 · Score gate<br/>drop chunks below threshold<br/>(locked chunks always pass)"]
+        Q5["9 · Answer<br/>hydrate table stubs -> prompt<br/>tools: read_raw_table, web_search"]
 
-        Q1 --> Q2
-        Q2 -- yes --> Q5
-        Q2 -- "no, rewrites < 1" --> Q3 --> Q1
-        Q2 -- "no, rewrites >= 1" --> Q4 --> Q5
+        Q1 --> Q2 --> Q5
         Q5 -. "read_raw_table(asset_id)" .-> S4B
+        Q5 -. "web_search(query)" .-> Q6["Tavily web search"]
     end
 
     S6 -. "docs_local collection" .-> Q1
@@ -87,7 +84,8 @@ retrieval; the full content stays on disk and is reached by a deterministic
 2. Metadata is compared against the SQLite **file-state cache**
    (`data/index/metadata.sqlite3`, table `file_state`), which stores `size`,
    `mtime_ns`, `content_hash`, `status` and `index_version` per
-   `(scope, rel_path)`.
+   `(scope, rel_path)`. The same database file also holds the `embedding_cache`
+   table (§5), so vector and metadata state stay in one WAL file.
 3. Three sets are derived:
    - **changed** — new path, `size`/`mtime_ns` differs, previous status was
      `pending`/`error`, or `INDEX_VERSION` changed
@@ -334,26 +332,44 @@ written in §2.1.
 
 ## 5. Embed chunks (with cache)
 
-**Components:** `sync_folder` + `app/retrieval/embeddings.py`.
+**Components:** `sync_folder` + `app/retrieval/embedding_cache_store.py` +
+`app/retrieval/embeddings.py`.
 
 **Processing**
 
-1. Load the **dense embedding cache** `data/index/embeddings_cache.jsonl`, a
-   `text → vector` memo scoped by model:
-   ```json
-   {"model": "qwen/qwen3-embedding-8b", "text": "...", "embedding": [ ... ]}
+1. The **dense embedding cache** is a table in the same SQLite file as the file
+   state, keyed by the digest of the chunk text and scoped by model:
+   ```sql
+   CREATE TABLE embedding_cache (
+       text_hash  TEXT,   -- sha256 hex of the chunk text
+       model      TEXT,
+       dim        INTEGER,
+       embedding  BLOB,   -- float32, dim * 4 bytes
+       created_at REAL,
+       PRIMARY KEY (text_hash, model)
+   );
    ```
-2. `pending = [c for c in chunks if c["text"] not in cache]` — only chunks whose exact
-   text is **not** cached are sent to the provider.
+2. `get_many([c["text"] for c in chunks], model)` is one batched
+   `WHERE model = ? AND text_hash IN (...)` — a B-tree lookup that returns **only the
+   vectors this run needs**, never the whole cache. `pending` is whatever is missing.
 3. `embed_texts()` batches the pending texts to the configured provider:
    - `EMBEDDING_PROVIDER=openrouter` → `OPENROUTER_EMBEDDING_MODEL`
    - `EMBEDDING_PROVIDER=gemini` → `EMBEDDING_MODEL`
    with retry/backoff (and per-minute pacing on the Gemini free tier).
-4. New vectors are appended to the cache; unchanged text reuses its cached vector.
+4. Each freshly embedded batch is written with `INSERT OR REPLACE` before the next
+   batch starts, so a crash mid-run keeps every batch already paid for.
 
-**Key property:** the cache carries **only `{model, text, embedding}`** — no chunk
-metadata — because it is a pure memo for avoiding repeated embedding calls. Chunk type
-and position come from the chunk record / Qdrant payload, not from the cache.
+**Key property:** the table carries **only vectors**, keyed by text digest — no chunk
+metadata and no copy of the text (the hash is enough to look a row up). Chunk type and
+position come from the chunk record / Qdrant payload, not from the cache. Memory stays
+flat regardless of corpus size: a one-file re-index touches a few dozen rows, not the
+whole store.
+
+**Migration:** older builds kept an append-only JSONL memo
+(`data/index/embeddings_cache.jsonl`, ~93 KB per chunk once parsed). It is imported
+once by `python -m app.scripts.migrate_embedding_cache` (idempotent, keeps the same
+vectors); the JSONL file itself is no longer read and can be deleted with
+`--delete-jsonl`.
 
 **Output:** a dense vector for every chunk (from cache or freshly embedded).
 
@@ -374,7 +390,7 @@ and position come from the chunk record / Qdrant payload, not from the cache.
    models.PointStruct(
        id=point_id_for(chunk["chunk_id"]),                 # uuid5(chunk_id) — stable
        vector={
-           "dense": cache[chunk["text"]],                                   # semantic
+           "dense": embeddings[chunk["text"]],                              # semantic
            "bm25":  models.Document(text=chunk["text"], model="Qdrant/bm25"),  # sparse, IDF
        },
        payload={ chunk_id, file_id, path, url, title, file_name,
@@ -403,8 +419,9 @@ and position come from the chunk record / Qdrant payload, not from the cache.
 5. The file-state cache (`metadata.sqlite3`) is rewritten with the new hashes and
    `INDEX_VERSION`.
 6. **Cache maintenance:** if the cache has grown past
-   `live_points * 1.5 + 200`, `prune_cache()` scrolls the collection, collects the
-   live `text` values, and drops cache lines no longer referenced.
+   `live_points * 1.5 + 200` rows, `prune_cache()` scrolls the collection for the
+   chunk texts still present, hashes them, and deletes the `embedding_cache` rows the
+   index no longer references (batched `DELETE`, no file rewrite).
 
 **Collection schema**
 
@@ -414,7 +431,7 @@ sparse_vectors_config = { "bm25":  SparseVectorParams(modifier=IDF) }
 ```
 
 **Output:** the `docs_local` collection under `output/qdrant_db/`, plus the updated
-metadata cache and embedding cache.
+`file_state` rows and `embedding_cache` rows in `metadata.sqlite3`.
 
 ---
 
@@ -453,40 +470,37 @@ metadata cache and embedding cache.
 
 **Component:** `app/reasoning/rag_graph.py`; state in `app/core/models.py` (`RAGState`).
 
-This is the corrective-RAG state machine:
+This is a slim agentic-RAG state machine (no LLM grading, no rewrite loop, no
+separate external-search node):
 
 ```mermaid
 flowchart LR
-    START --> condense --> retrieve --> grade
-    grade -- "graded_ok" --> answer --> END
-    grade -- "not ok & rewrites < 1" --> rewrite --> retrieve
-    grade -- "not ok & rewrites >= 1" --> external_search
-    external_search -- "external_ok" --> answer_with_fallback --> END
-    external_search -- "empty" --> fallback --> END
+    START --> classify
+    classify -- chat --> chat --> END
+    classify -- workspace --> workspace --> END
+    classify -- followup --> condense --> retrieve
+    classify -- question --> retrieve
+    retrieve -- "score gate" --> answer --> END
+    answer -. "web_search tool" .-> T[Tavily]
 ```
 
 | Stage | Processing |
 | --- | --- |
+| `classify` | Route the turn to `chat`, `workspace`, `followup` or `question`. |
 | `condense` | If there is `chat_history`, rewrite the follow-up into a standalone query; otherwise pass it through unchanged (no LLM call). |
-| `retrieve` | `vector_search` (hybrid RRF) at `DEFAULT_TOP_K = 5`. Explicit "Table N"/"Bảng N" references are detected first and their stubs locked in via `table_chunks` (payload filter). |
-| `grade` | If the top `semantic_score >= 0.5`, accept all chunks and **skip the LLM**. Otherwise ask the utility model which chunk indices are relevant and keep only those. Sets `graded_ok`. |
-| route | `graded_ok` → answer; else if `rewrite_count < 1` → rewrite; else → external search. |
-| `rewrite` | One query rewrite, then loop back to `retrieve`. Increments `rewrite_count`. |
-| `answer` | Section-expand, **hydrate table/image stubs**, run the bounded `read_raw_table` tool pass, then generate. |
-| `external_search` | Gemini + Google Search grounding; collects grounded text and source URLs. |
-| `answer_with_fallback` | Generate from internal + external context combined. |
-| `fallback` | Decline cleanly when nothing is usable. |
+| `retrieve` | `vector_search` (hybrid RRF) at `DEFAULT_TOP_K = 5`. Explicit "Table N"/"Bảng N" references are detected first and their stubs locked in via `table_chunks` (payload filter). At the end, a deterministic gate drops vector chunks whose `semantic_score` is below `SCORE_THRESHOLD` (0.2); section-locked and "Table N" chunks always pass. |
+| `answer` | Section-expand, **hydrate table/image stubs**, run the bounded tool loop (`read_raw_table`, plus `web_search` when `allow_external`), then generate. |
 
 **Table/image hydration (answer building)** — `_sources_for_answer()` in
 `rag_graph.py` runs, in order:
 
 1. `_expand_to_sections()` — small-to-big: pull the full section a chunk belongs to.
-2. `hydrate_table_stubs()` (`table_tools.py`) — for each `table_stub`, call
+2. `hydrate_table_stubs()` (`app/tools/builtin/table_tools.py`) — for each `table_stub`, call
    `read_raw_table(asset_id)`, render the raw rows as Markdown, and **append** it to
    the chunk text. Empty-row (picture-derived) tables and missing files fall back to
    the stub text. Large tables are truncated to `TABLE_MAX_ROWS` (40) / `TABLE_MAX_CHARS`
    (6000) with a pointer to the id.
-3. `hydrate_image_stubs()` (`image_tools.py`) — annotate each `image_stub` with its
+3. `hydrate_image_stubs()` (`app/tools/builtin/image_tools.py`) — annotate each `image_stub` with its
    stored file path and metadata (size, page, caption); pixels are not inlined.
 4. `_fetch_requested_tables()` — a **bounded tool pass**: only when the turn involves
    tables, a utility model is shown the Document Card table manifest
@@ -505,14 +519,14 @@ Supporting processing:
 - Prompts are centralised in `app/core/prompts.py` and filled with `__PLACEHOLDER__`
   tokens via `str.replace` (never `str.format`, to avoid clashing with literal JSON
   braces).
-- Auxiliary calls (`condense`, `grade`, `rewrite`) run on the fast, non-reasoning
+- Auxiliary calls (`condense`, `classify`) run on the fast, non-reasoning
   `OPENROUTER_UTILITY_MODELS`; answers run on `OPENROUTER_GENERATION_MODELS`.
 - `_ready_models()` / cooldown in `answer.py` skip models that recently failed.
 - `clean_text()` sanitises query text (drops lone surrogates from non-UTF-8 mounts).
 - Multi-turn context is kept by the CLI: history is appended after each successful
   answer, `:reset` clears it, and a declining answer is not added to history.
 
-**Output:** the answer plus the source list (internal chunks ± external URLs).
+**Output:** the answer plus the source list of retrieved chunks.
 
 ---
 
@@ -555,9 +569,9 @@ Two independent evaluation stages measure different layers.
 | 2.1 Assets | file bytes (PDF picture boxes, Office media, local image refs) | filtered images + `data/index/assets/images/<file_id>/manifest.json` |
 | 3 Annotate | blocks | merged tables + annotated blocks (captions, picture promotion) |
 | 4 Chunk | annotated blocks, image manifest | chunk records; raw tables -> `data/index/assets/tables/<file_id>.json` |
-| 5 Embed | chunk text (stub text included), `embeddings_cache.jsonl` | dense vectors, updated cache |
-| 6 Index | vectors + chunk records | `output/qdrant_db/` (`docs_local`), `metadata.sqlite3`; deletes stale raw assets |
-| Cache prune | Qdrant payloads, cache | trimmed cache |
+| 5 Embed | chunk text (stub text included), `embedding_cache` table | dense vectors, new cache rows |
+| 6 Index | vectors + chunk records | `output/qdrant_db/` (`docs_local`), `file_state` rows in `metadata.sqlite3`; deletes stale raw assets |
+| Cache prune | Qdrant chunk texts, `embedding_cache` hashes | `embedding_cache` rows deleted |
 | 7 Retrieve | query, `docs_local`, Document Cards | ranked chunks (incl. raw-table JSON via `read_raw_table`) |
 | 8 Reason | ranked chunks, raw tables/images, chat history, web | answer + sources |
 | 9 Eval | questions, retrievers, `run_rag` | `output/eval_report.json`, `output/answer_eval/*.json` |
@@ -585,9 +599,9 @@ Two independent evaluation stages measure different layers.
 - **Only informative images are stored as assets.** Tiny, thin, blank, repeated or
   unsupported images never reach `data/index/assets/`; asset extraction failure
   must never block text indexing.
-- **The embedding cache is not a chunk store.** It holds no metadata; chunk type is read
-  from the Qdrant payload (`table_stub`/`image_stub`, plus `asset_id`, `caption`,
-  `table_number`).
+- **The embedding cache is not a chunk store.** It holds `(text_hash, model) -> vector`
+  and nothing else — no text, no metadata; chunk type is read from the Qdrant payload
+  (`table_stub`/`image_stub`, plus `asset_id`, `caption`, `table_number`).
 - **Retrieval uses payload metadata, not text matching, for references.** "Table N" uses
   a `table_number` filter (`table_chunks`); hydration uses `asset_id`, never a path
   guess.

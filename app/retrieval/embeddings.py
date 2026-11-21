@@ -2,7 +2,7 @@
 
 Batches text through the configured provider (Gemini or OpenRouter) with retry
 and, for Gemini's free tier, per-minute pacing. Embeddings are deterministic, so
-callers can cache them by text (see ``load_cached_embeddings``).
+they are cached by text hash in SQLite (see ``embedding_cache_store``).
 """
 
 import json
@@ -133,8 +133,9 @@ def record_model() -> str:
 def load_cached_embeddings(path: Path, model: str | None = None) -> dict[str, list[float]]:
     """Map chunk text -> embedding from a previous run of the *same* model.
 
-    Records produced by a different provider/model are ignored so we never mix
-    vectors from different embedding spaces in one collection.
+    Legacy reader for the append-only JSONL store. Indexing no longer uses it
+    (vectors live in SQLite, read per chunk by ``embedding_cache_store``); it is
+    kept so the one-off migration can import the old file.
     """
     model = model or record_model()
     cached: dict[str, list[float]] = {}

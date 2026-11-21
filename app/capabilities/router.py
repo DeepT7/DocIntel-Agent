@@ -1,7 +1,7 @@
 """Capability: turn router — intent + document scope + sub-queries (Level 3).
 
-Replaces the old split of ``classify_intent`` (chat/followup/question/workspace)
-and the title-matching ``_detect_docs`` with ONE model call. The model reads the
+Replaces the old split of ``classify_intent`` (chat/followup/question) and the
+title-matching ``_detect_docs`` with ONE model call. The model reads the
 message, the Document Cards and the documents still open from the previous turn,
 and returns:
 
@@ -31,9 +31,11 @@ from app.core.config import (
     ROUTE_MAX_QUERIES,
 )
 from app.core.prompts import build_turn_router_prompt
-from app.reasoning.answer import _generate, classify_intent, format_history
+from app.reasoning.formatting import format_history
+from app.reasoning.generation import _generate
+from app.reasoning.utility import classify_intent
 
-VALID_INTENTS = {"chat", "followup", "question", "workspace"}
+VALID_INTENTS = {"chat", "followup", "question"}
 VALID_SCOPE_MODES = {"EXPLICIT_DOCS", "INHERIT_PREVIOUS", "GLOBAL_FOLDER"}
 
 
@@ -172,7 +174,7 @@ def resolve_scope(
     - GLOBAL_FOLDER: search everything (None).
     - Missing/invalid mode: trust explicit docs, else inherit on a follow-up.
     """
-    if intent in ("chat", "workspace"):
+    if intent == "chat":
         return None
     if scope_mode == "EXPLICIT_DOCS":
         if routed_docs:

@@ -57,6 +57,23 @@ CREATE TABLE IF NOT EXISTS scope_state (
     last_sync_at  REAL,
     stats         TEXT
 );
+
+-- Deterministic embedding cache, keyed by the digest of the chunk text.
+-- Embeddings are a pure function of (model, text), so the key is
+-- ``sha256(text)`` and the text itself is not stored: a lookup is a B-tree
+-- hit, vectors stay on disk as float32 BLOBs, and nothing is loaded wholesale
+-- into RAM. ``text_hash`` is the hex digest, so the row survives a format
+-- change and can be recomputed from the chunk alone.
+CREATE TABLE IF NOT EXISTS embedding_cache (
+    text_hash  TEXT    NOT NULL,
+    model      TEXT    NOT NULL,
+    dim        INTEGER NOT NULL,
+    embedding  BLOB    NOT NULL,
+    created_at REAL    NOT NULL,
+    PRIMARY KEY (text_hash, model)
+);
+CREATE INDEX IF NOT EXISTS idx_embedding_cache_model
+    ON embedding_cache(model);
 """
 
 

@@ -17,12 +17,9 @@ class GraphSettings(ConfigGroup):
     section_expand_per_section: int = 4
     section_expand_max_chunks: int = 16
 
-    # Skip LLM grading when the top dense score exceeds this.
-    grade_skip_threshold: float = 0.5
-    # Max query rewrites before falling back / going external.
-    max_rewrites: int = 1
-    # Per-chunk truncation (chars) fed to the grader.
-    grade_chunk_chars: int = 700
+    # Retrieval relevance gate: vector chunks scoring below this cosine are
+    # dropped in ``retrieve_node``. Section-locked and "Table N" chunks bypass it.
+    score_threshold: float = 0.2
 
     # Route: max rewritten sub-queries kept per turn.
     route_max_queries: int = 3
@@ -39,3 +36,11 @@ class GraphSettings(ConfigGroup):
     # Table tool: on-demand raw-table fetch before answer generation.
     table_tool_max_tables: int = 3
     table_tool_context_chars: int = 6000
+
+    # Bounded tool-calling loop in answer_node: max rounds of LLM -> tool calls.
+    # 0 disables provider-side tools (plain single-pass generation).
+    tool_loop_max_rounds: int = 2
+    # Tool results injected into the answer context per round, in chars.
+    tool_result_max_chars: int = 6000
+    # Cap on one document summary returned by ``get_document_insight``.
+    insight_tool_max_chars: int = 4000

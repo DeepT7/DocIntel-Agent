@@ -18,7 +18,8 @@ Design
   content hash per file, so the next sync knows which files were added,
   modified or deleted.
 - Only changed files are re-chunked and re-embedded. Embeddings are cached by
-  exact chunk text, so unchanged text is reused instead of re-sent to the API.
+  chunk-text hash in SQLite, so unchanged text is reused instead of re-sent to the
+  API. Stale cache rows are pruned automatically once they outgrow the index.
 - Every chunk gets a **deterministic point id** (uuid5 of its chunk_id) and the
   file's chunks share a ``file_id``. On modify/delete we drop all points for that
   ``file_id`` first and then re-add the new ones, so nothing goes stale.
@@ -36,9 +37,7 @@ from app.ingestion.qdrant_index import (
     BATCH_SIZE,
     CACHE_PATH,
     INDEX_LOCK,
-    cache_line_count,
     index_paths,
-    prune_cache,
     remove_paths,
 )
 from app.ingestion.sync import sync_folder
@@ -48,12 +47,10 @@ __all__ = [
     "CACHE_PATH",
     "INDEX_LOCK",
     "build_chunks_for_file",
-    "cache_line_count",
     "file_hash",
     "file_id_for",
     "index_paths",
     "point_id_for",
-    "prune_cache",
     "remove_paths",
     "sync_folder",
 ]
@@ -63,14 +60,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Sync a local document folder into Qdrant.")
     parser.add_argument("--root", default=str(DOCS_DIR), help="Folder to ingest")
     parser.add_argument("--reset", action="store_true", help="Rebuild the collection from scratch")
-    parser.add_argument("--prune-cache", action="store_true", help="Drop cache entries not in the index")
-    parser.add_argument("--no-prune", action="store_true", help="Disable the automatic cache cleanup")
     args = parser.parse_args()
 
-    if args.prune_cache:
-        print("prune:", prune_cache())
-    else:
-        print("sync:", sync_folder(Path(args.root), reset=args.reset, auto_prune=not args.no_prune))
+    print("sync:", sync_folder(Path(args.root), reset=args.reset))
 
 
 if __name__ == "__main__":

@@ -24,3 +24,5 @@ opencode.json
 temp/
 tmp/
 *.tmp
+
+IMPROVEMENTS.md

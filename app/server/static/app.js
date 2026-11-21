@@ -179,20 +179,33 @@ function renderMarkdown(src) {
 }
 
 /* ------------------------------------------------------------ shared bits */
-function sourcesHtml(sources) {
-  if (!sources || !sources.length) return '';
-  const items = sources.map((s, i) => {
+function sourcesHtml(sources, externalSources = []) {
+  const blocks = [];
+  const local = (sources || []).map((s, i) => {
     const label = s.title || s.path || 'source';
     const sectionLabel = s.section_title_clean || s.section_heading;
     const sec = sectionLabel ? ' · ' + sectionLabel : '';
     const score = typeof s.score === 'number' ? ` · ${s.score.toFixed(3)}` : '';
     return `<span class="src"><b>[${i + 1}]</b> ${escapeHtml(label)}${escapeHtml(sec)}${score}</span>`;
   }).join('');
-  return `<div class="sources"><div class="muted" style="margin-bottom:4px">Sources</div>${items}</div>`;
-}
-
-function preHtml(value) {
-  return `<div class="md"><pre class="code"><code>${escapeHtml(JSON.stringify(value, null, 2))}</code></pre></div>`;
+  if (local) {
+    blocks.push(`<div class="muted" style="margin-bottom:4px">Sources</div>${local}`);
+  }
+  // Web results have no local path/score: show the title linked to the URL so
+  // the citation in the answer can be verified.
+  const web = (externalSources || []).map((s) => {
+    const title = s.title || s.url || 'web result';
+    const href = s.url ? ` href="${escapeHtml(s.url)}"` : '';
+    const snippet = s.snippet
+      ? `<div class="muted">${escapeHtml(s.snippet.slice(0, 160))}</div>`
+      : '';
+    return `<div class="src web"><a${href} target="_blank" rel="noopener noreferrer">${escapeHtml(title)}</a>${snippet}</div>`;
+  }).join('');
+  if (web) {
+    blocks.push(`<div class="muted" style="margin:6px 0 4px">Web sources</div>${web}`);
+  }
+  if (!blocks.length) return '';
+  return `<div class="sources">${blocks.join('')}</div>`;
 }
 
 /* -------------------------------------------------------------------- chat */
@@ -225,7 +238,7 @@ function addUser(text) {
   return el;
 }
 
-function addBot(text, thinking = false, sources = []) {
+function addBot(text, thinking = false, sources = [], externalSources = []) {
   clearEmpty();
   const el = document.createElement('div');
   el.className = 'msg bot';
@@ -235,7 +248,7 @@ function addBot(text, thinking = false, sources = []) {
   const c = document.createElement('div');
   c.className = 'content md' + (thinking ? ' thinking' : '');
   if (thinking) c.textContent = text;
-  else c.innerHTML = renderMarkdown(text) + sourcesHtml(sources);
+  else c.innerHTML = renderMarkdown(text) + sourcesHtml(sources, externalSources);
   el.append(av, c);
   $('msglist').appendChild(el);
   scrollDown();
@@ -271,7 +284,7 @@ async function send(btn) {
     };
     const r = await api('/api/ask', { method: 'POST', body });
     thinking.remove();
-    addBot(r.answer || '(no answer)', false, r.sources || []);
+    addBot(r.answer || '(no answer)', false, r.sources || [], r.external_sources || []);
     if (r.working_set) renderWorkingSet(r.working_set);
     status('Answer ready');
   } catch (e) {
@@ -492,45 +505,7 @@ async function browseFolder(btn) {
   });
 }
 
-async function createInsight(btn) {
-  const path = $('path').value.trim();
-  if (!path) { status('Enter a file path', true); return; }
-  return run(btn, 'Insight ready', async () => {
-    const r = await api('/api/insight', { method: 'POST', body: { path } });
-    if (!r.job_id) { $('iout').innerHTML = preHtml(r); return; }
-    $('iout').innerHTML = `<div class="muted">job ${escapeHtml(r.job_id)}: queued…</div>`;
-    await new Promise((resolve) => {
-      const timer = setInterval(async () => {
-        try {
-          const job = await api('/api/job/' + r.job_id);
-          $('iout').innerHTML = `<div class="muted">job ${escapeHtml(r.job_id)}: ${escapeHtml(job.status)}</div>` +
-            (job.status === 'done' ? preHtml(job.result ?? job)
-              : job.status === 'error' ? `<div class="muted">${escapeHtml(job.error || '')}</div>` : '');
-          if (job.status === 'done' || job.status === 'error') { clearInterval(timer); resolve(); }
-        } catch (e) {
-          clearInterval(timer);
-          $('iout').innerHTML = `<div class="muted">Error: ${escapeHtml(e.message)}</div>`;
-          resolve();
-        }
-      }, 1200);
-    });
-  });
-}
-
-async function listInsights(btn) {
-  return run(btn, 'Insights loaded', async () => {
-    const r = await api('/api/insights');
-    $('iout').innerHTML = preHtml(r);
-  });
-}
-
 /* --------------------------------------------------------------- wiring */
-function onEnter(input, handler) {
-  input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); handler(); }
-  });
-}
-
 function enableRipple(root) {
   root.addEventListener('click', (e) => {
     const btn = e.target.closest('button');
@@ -550,7 +525,6 @@ function enableRipple(root) {
 document.addEventListener('DOMContentLoaded', () => {
   const btnSync = $('btnSync');
   const btnAsk = $('btnAsk');
-  const btnInsight = $('btnInsight');
   const aq = $('aq');
 
   // Gemini-style mode chips: two visible toggles that stay in sync with the
@@ -595,8 +569,6 @@ document.addEventListener('DOMContentLoaded', () => {
     showEmpty();
     await loadState();
   }));
-  btnInsight.addEventListener('click', () => createInsight(btnInsight));
-  $('btnList').addEventListener('click', (e) => listInsights(e.currentTarget));
 
   $('workingset').addEventListener('click', (e) => {
     const btn = e.target.closest('.chip-x');
@@ -615,9 +587,6 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   $('btnBrowse').addEventListener('click', (e) => browseFolder(e.currentTarget));
-
-  // Enter works everywhere — no button needed.
-  onEnter($('path'), () => createInsight(btnInsight));
 
   enableRipple(document);
   (async () => {

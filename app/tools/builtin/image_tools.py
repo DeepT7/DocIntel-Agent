@@ -1,14 +1,18 @@
-"""Query-time access to the raw image store.
+"""Image pipeline helpers + the ``view_image`` agent tool (Stage 1: disabled).
 
 Ingestion keeps an ``image_stub`` (id + path + caption) in Qdrant and writes the
 actual PNG to ``data/index/assets/images/<file_id>/``. Because no VLM is called at
 ingest time, this module lets the answer step reach the stored image and its
-metadata by id, closing the same loop that ``table_tools`` closes for tables.
+metadata by id.
 
-The image content itself (pixels) is not inlined into the prompt; instead the stub
-is enriched with the file's absolute path and recorded metadata (size, page,
-caption) so a caller can attach or open it, and the model can reason about what
-figure exists and where it lives.
+Pipeline helpers (deterministic, called by ``rag_graph``):
+  ``hydrate_image_stubs`` — annotate retrieved stubs with the stored file path
+  and metadata so the answer prompt can point at the figure.
+  ``available_images``    — Document Card image manifest.
+
+The ``view_image`` tool is registered with ``enabled=False``: its schema exists
+and its handler works, but ``get_openai_tools()`` omits it until a VLM-backed
+stage opts in. Flipping ``enabled=True`` here is the only change needed later.
 """
 
 from __future__ import annotations
@@ -16,37 +20,27 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from pydantic import BaseModel, Field
+
 from app.core.scope import normalize_root
 from app.ingestion.raw_assets import read_raw_image
+from app.tools.base import ToolContext
+from app.tools.registry import register_tool
 
 # ``<md5 file_id>_<section id>_p<n>`` — the deterministic image id from chunking.
 _IMAGE_ID_RE = re.compile(r"[0-9a-f]{32}_[A-Za-z0-9.\-]+_p\d+")
 
-# Describes the one image tool the answer step may call.
-VIEW_IMAGE_TOOL = {
-    "name": "view_image",
-    "description": (
-        "Return one stored figure's file path and metadata (size, page, "
-        "caption) by image id or asset path. Use it to point the user at a "
-        "specific figure or to attach it to the answer."
-    ),
-    "parameters": {
-        "type": "object",
-        "properties": {
-            "image_id": {"type": "string"},
-            "image_path": {"type": "string"},
-        },
-    },
-}
 
-
+# --------------------------------------------------------------------------- #
+# Pipeline helpers (deterministic)
+# --------------------------------------------------------------------------- #
 def view_image(
     image_id: str = "",
     image_path: str = "",
     *,
     out_dir: Path | None = None,
 ) -> dict | None:
-    """The ``view_image`` tool: validate the id, then read the stored image."""
+    """Read a stored image by validated id or asset path."""
     value = (image_id or "").strip()
     if value and not _IMAGE_ID_RE.fullmatch(value):
         return None
@@ -137,3 +131,52 @@ def available_images(scope: str | None, paths: list[str] | None = None) -> list[
                 }
             )
     return images
+
+
+# --------------------------------------------------------------------------- #
+# Agent tool: view_image(image_id | image_path) — registered, disabled
+# --------------------------------------------------------------------------- #
+class ViewImageArgs(BaseModel):
+    """Arguments for ``view_image``; supply either the id or the asset path."""
+
+    image_id: str = Field(
+        default="", description="Deterministic image id from an image stub."
+    )
+    image_path: str = Field(
+        default="", description="Asset path like 'images/<file_id>/<name>.png'."
+    )
+
+
+def view_image_handler(args: ViewImageArgs, ctx: ToolContext) -> dict:
+    """Handler for the registered ``view_image`` tool."""
+    record = view_image(
+        args.image_id, args.image_path, out_dir=ctx.assets_dir
+    )
+    if not record:
+        return {
+            "error": "Image not found or invalid id/path.",
+            "image_id": args.image_id,
+            "image_path": args.image_path,
+        }
+    return {
+        "image_id": record.get("asset_id") or args.image_id,
+        "image_path": record.get("image_path") or args.image_path,
+        "abs_path": record.get("abs_path") or "",
+        "width": record.get("width"),
+        "height": record.get("height"),
+        "page": record.get("page"),
+        "caption": record.get("caption") or "",
+    }
+
+
+register_tool(
+    "view_image",
+    description=(
+        "Return one stored figure's file path and metadata (size, page, caption) "
+        "by image id or asset path. Use it to point the user at a specific figure."
+    ),
+    args_schema=ViewImageArgs,
+    # Stage 1: VLM-backed reading is not configured, so keep the schema but do
+    # not advertise it to the LLM yet. Flip ``enabled`` when a VLM is available.
+    enabled=False,
+)(view_image_handler)

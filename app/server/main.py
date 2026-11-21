@@ -7,9 +7,15 @@ same API can later serve a TypeScript frontend.
 Run:  uvicorn app.server.main:app --reload --port 8756
 """
 
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException
@@ -26,7 +32,6 @@ from app.capabilities.ask import (
     answer_without_context as cap_answer_without_context,
     ask as cap_ask,
 )
-from app.capabilities.insights import get_insight, list_insights, summarize_source
 from app.capabilities.outline import outline as cap_outline, section as cap_section
 from app.capabilities.registry import (
     build_missing as cap_build_cards,
@@ -123,13 +128,6 @@ class AskRequest(BaseModel):
     # more expensive, but better on multi-step questions).
     thinking: bool = False
     save: bool = True
-
-
-class InsightRequest(BaseModel):
-    path: str
-    scope: Optional[str] = None
-    force: bool = False
-    background: bool = True
 
 
 class WorkingSetRequest(BaseModel):
@@ -571,37 +569,6 @@ def set_selection(request: SelectionRequest) -> dict:
 
 
 # --------------------------------------------------------------------------- #
-# Insights (background-capable)
-# --------------------------------------------------------------------------- #
-@app.post("/api/insight")
-def create_insight(request: InsightRequest) -> dict:
-    scope = _resolve_scope(request.scope)
-    if not scope:
-        raise HTTPException(status_code=400, detail="no scope selected")
-    if request.background:
-        job_id = jobs.submit("insight", summarize_source, scope, request.path, request.force)
-        return {"job_id": job_id, "status": "queued"}
-    return summarize_source(scope, request.path, force=request.force)
-
-
-@app.get("/api/insights")
-def insights(scope: Optional[str] = None) -> list[dict]:
-    scope = _resolve_scope(scope)
-    return list_insights(scope) if scope else []
-
-
-@app.get("/api/insight")
-def insight(scope: Optional[str] = None, path: str = "") -> dict:
-    scope = _resolve_scope(scope)
-    if not scope or not path:
-        raise HTTPException(status_code=400, detail="scope and path are required")
-    found = get_insight(scope, path)
-    if found is None:
-        raise HTTPException(status_code=404, detail="no cached insight")
-    return found
-
-
-# --------------------------------------------------------------------------- #
 # Document Registry: a content-based "card" per file (Level 2)
 # --------------------------------------------------------------------------- #
 @app.get("/api/registry")
@@ -653,3 +620,9 @@ def index() -> FileResponse:
 def favicon() -> Response:
     # Browsers request this automatically; answer 204 so it stops logging 404.
     return Response(status_code=204)
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(app, host="127.0.0.1", port=8756)

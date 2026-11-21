@@ -19,16 +19,49 @@ _DEFAULT_GENERATION_MODELS = (
 )
 _DEFAULT_UTILITY_MODELS = "qwen/qwen3-30b-a3b-instruct-2507"
 
+# Context window (input + output, in tokens) per model id. Only models whose
+# window differs from the conservative default need an entry. A model missing
+# from this table is assumed to be ``default_context_window`` so an unknown id
+# degrades to the safe side instead of overflowing silently.
+_DEFAULT_CONTEXT_WINDOWS = (
+    "z-ai/glm-4.7-flash=131072,"
+    "nvidia/nemotron-3-super-120b-a12b:free=131072,"
+    "qwen/qwen3-30b-a3b-instruct-2507=262144"
+)
+
+
+def _parse_context_windows(value: object) -> dict[str, int]:
+    """``"model=tokens,model=tokens"`` -> ``{model: tokens}``; pass dicts through.
+
+    Malformed or non-positive entries are dropped so a typo cannot make the
+    budget negative; callers always fall back to the default window.
+    """
+    if isinstance(value, dict):
+        pairs = value.items()
+    else:
+        pairs = []
+        for item in str(value or "").split(","):
+            if "=" not in item:
+                continue
+            name, _, size = item.rpartition("=")
+            pairs.append((name, size))
+    windows: dict[str, int] = {}
+    for name, size in pairs:
+        model = str(name).strip()
+        try:
+            tokens = int(str(size).strip())
+        except (TypeError, ValueError):
+            continue
+        if model and tokens > 0:
+            windows[model] = tokens
+    return windows
+
 
 class ModelSettings(ConfigGroup):
-    # DEFAULT_MODEL stays Gemini-only: it powers external_search_node, which
-    # relies on Google Search grounding that OpenRouter does not provide.
+    # Legacy alias; generation runs through the OpenRouter chains below. External
+    # web search no longer needs a Gemini model (it uses Tavily).
     default_model: str = "gemini-3.5-flash"
 
-    # Answer generation provider: "gemini" or "openrouter".
-    generation_provider: str = Field(
-        default_factory=lambda: env_str("GENERATION_PROVIDER", default="openrouter")
-    )
     openrouter_base_url: str = OPENROUTER_BASE_URL
 
     # Fallback chain, tried in order (each entry is a model id).
@@ -39,12 +72,24 @@ class ModelSettings(ConfigGroup):
             )
         )
     )
-    # Fast, non-reasoning models for auxiliary tasks (condense, grade, rewrite).
+    # Fast, non-reasoning models for auxiliary tasks (condense, classify, ...).
     openrouter_utility_models: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: split_csv(
             env_str("OPENROUTER_UTILITY_MODELS", default=_DEFAULT_UTILITY_MODELS)
         )
     )
+    # Context window per model id, in tokens. Used to size prompts instead of a
+    # fixed character budget, because the model that answers may be any entry of
+    # the fallback chain.
+    context_windows: Annotated[dict[str, int], NoDecode] = Field(
+        default_factory=lambda: _parse_context_windows(
+            env_str(
+                "OPENROUTER_CONTEXT_WINDOWS", default=_DEFAULT_CONTEXT_WINDOWS
+            )
+        )
+    )
+    # Assumed window for a model missing from ``context_windows``.
+    default_context_window: int = 32768
 
     @field_validator(
         "openrouter_generation_models", "openrouter_utility_models", mode="before"
@@ -52,6 +97,11 @@ class ModelSettings(ConfigGroup):
     @classmethod
     def _parse_models(cls, value: object) -> object:
         return split_csv(value)
+
+    @field_validator("context_windows", mode="before")
+    @classmethod
+    def _parse_windows(cls, value: object) -> object:
+        return _parse_context_windows(value)
 
 
 class GenerationSettings(ConfigGroup):
@@ -76,12 +126,9 @@ class TokenSettings(ConfigGroup):
     no_context: int = 1200
     no_context_thinking: int = 2200
     chat_node: int = 200
-    workspace_node: int = 800
     condense: int = 128
     classify_intent: int = 8
     resolve_section: int = 120
-    grade: int = 256
-    rewrite: int = 128
     route: int = 600
     table_tool: int = 200
     document_card: int = 700

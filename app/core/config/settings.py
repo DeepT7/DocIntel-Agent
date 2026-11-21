@@ -32,6 +32,7 @@ from .paths import PathsSettings
 from .retrieval import RetrievalSettings
 from .state import StateSettings
 from .store import StoreSettings
+from .websearch import WebSearchSettings
 
 
 class Settings(BaseSettings):
@@ -56,6 +57,8 @@ class Settings(BaseSettings):
     tokens: TokenSettings = Field(default_factory=TokenSettings)
     history: HistorySettings = Field(default_factory=HistorySettings)
     graph: GraphSettings = Field(default_factory=GraphSettings)
+
+    web_search: WebSearchSettings = Field(default_factory=WebSearchSettings)
 
     cards: CardSettings = Field(default_factory=CardSettings)
     insights: InsightSettings = Field(default_factory=InsightSettings)

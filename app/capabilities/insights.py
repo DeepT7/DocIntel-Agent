@@ -19,8 +19,6 @@ from qdrant_client.http import models
 from app.core.config import (
     CACHE_HASH_LEN,
     INDEX_DIR,
-    INSIGHT_MAP_GROUP_CHARS,
-    INSIGHT_SINGLE_PASS_CHARS,
     MAX_TOKENS,
     QDRANT_COLLECTION,
     SCROLL_PAGE_SIZE_LARGE,
@@ -32,15 +30,10 @@ from app.core.prompts import (
 )
 from app.core.scope import normalize_root
 from app.ingestion.folder import file_hash
-from app.reasoning.answer import _generate
+from app.reasoning.generation import _generate, prompt_char_budget
 from app.retrieval.store import get_client
 
 INSIGHT_DIR = INDEX_DIR / "insights"
-
-# A document whose full text fits here is summarized in a single call.
-SINGLE_PASS_CHARS = INSIGHT_SINGLE_PASS_CHARS
-# When map-reducing, chunks are packed into groups of about this size.
-MAP_GROUP_CHARS = INSIGHT_MAP_GROUP_CHARS
 
 
 def _cache_path(root: str, rel_path: str) -> Path:
@@ -74,13 +67,23 @@ def _file_chunks(root: str, rel_path: str) -> list[dict]:
         ]
     )
     client = get_client()
-    points, _ = client.scroll(
-        collection_name=QDRANT_COLLECTION,
-        limit=SCROLL_PAGE_SIZE_LARGE,
-        with_payload=True,
-        with_vectors=False,
-        scroll_filter=qfilter,
-    )
+    points: list = []
+    offset = None
+    # Page through the whole file: a single ``limit`` would silently truncate a
+    # document with more chunks than one page, and a truncated document yields a
+    # confidently wrong summary.
+    while True:
+        page, offset = client.scroll(
+            collection_name=QDRANT_COLLECTION,
+            limit=SCROLL_PAGE_SIZE_LARGE,
+            offset=offset,
+            with_payload=True,
+            with_vectors=False,
+            scroll_filter=qfilter,
+        )
+        points.extend(page)
+        if offset is None:
+            break
 
     def order(point) -> int:
         chunk_id = (point.payload or {}).get("chunk_id", "")
@@ -110,12 +113,19 @@ def _group(texts: list[str], max_chars: int) -> list[str]:
 
 
 def _compose(title: str, chunks: list[dict]) -> str:
-    """One-pass summarize a short document."""
+    """Summarize a document: one pass when it fits the model, map-reduce otherwise.
+
+    Both budgets come from the generation chain's smallest context window, so a
+    bigger model still gets a single call and an unknown model degrades to the
+    safe default instead of overflowing.
+    """
     full_text = "\n\n".join(chunk.get("text", "") for chunk in chunks)
-    if len(full_text) <= SINGLE_PASS_CHARS:
+    single_budget = prompt_char_budget(MAX_TOKENS["insight_single"])
+    if len(full_text) <= single_budget:
         return _generate(build_insight_single_prompt(title, full_text), max_tokens=MAX_TOKENS["insight_single"])
 
-    groups = _group([chunk.get("text", "") for chunk in chunks], MAP_GROUP_CHARS)
+    map_budget = prompt_char_budget(MAX_TOKENS["insight_map"])
+    groups = _group([chunk.get("text", "") for chunk in chunks], map_budget)
     partials = [
         _generate(build_insight_map_prompt(title, group), max_tokens=MAX_TOKENS["insight_map"])
         for group in groups

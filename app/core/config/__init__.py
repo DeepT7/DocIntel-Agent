@@ -100,9 +100,10 @@ REFERENCE_DENSITY_THRESHOLD = settings.retrieval.reference_density_threshold
 
 # Models & generation
 DEFAULT_MODEL = settings.models.default_model
-GENERATION_PROVIDER = settings.models.generation_provider
 OPENROUTER_GENERATION_MODELS = settings.models.openrouter_generation_models
 OPENROUTER_UTILITY_MODELS = settings.models.openrouter_utility_models
+OPENROUTER_CONTEXT_WINDOWS = settings.models.context_windows
+DEFAULT_CONTEXT_WINDOW = settings.models.default_context_window
 GENERATION_MAX_RETRIES = settings.generation.max_retries
 GENERATION_TIMEOUT = settings.generation.timeout
 GENERATION_BACKOFF_BASE = settings.generation.backoff_base
@@ -120,9 +121,7 @@ SECTION_CAP_FLOOR = settings.graph.section_cap_floor
 SECTION_PER_DOC_FLOOR = settings.graph.section_per_doc_floor
 SECTION_EXPAND_PER_SECTION = settings.graph.section_expand_per_section
 SECTION_EXPAND_MAX_CHUNKS = settings.graph.section_expand_max_chunks
-GRADE_SKIP_THRESHOLD = settings.graph.grade_skip_threshold
-MAX_REWRITES = settings.graph.max_rewrites
-GRADE_CHUNK_CHARS = settings.graph.grade_chunk_chars
+SCORE_THRESHOLD = settings.graph.score_threshold
 ROUTE_MAX_QUERIES = settings.graph.route_max_queries
 SECTION_IDS_MAX = settings.graph.section_ids_max
 SECTION_QUERY_MIN_TITLE_CHARS = settings.graph.section_query_min_title_chars
@@ -131,6 +130,9 @@ TABLE_MAX_ROWS = settings.graph.table_max_rows
 TABLE_MAX_CHARS = settings.graph.table_max_chars
 TABLE_TOOL_MAX_TABLES = settings.graph.table_tool_max_tables
 TABLE_TOOL_CONTEXT_CHARS = settings.graph.table_tool_context_chars
+TOOL_LOOP_MAX_ROUNDS = settings.graph.tool_loop_max_rounds
+TOOL_RESULT_MAX_CHARS = settings.graph.tool_result_max_chars
+INSIGHT_TOOL_MAX_CHARS = settings.graph.insight_tool_max_chars
 
 # Capabilities
 CARD_SINGLE_PASS_CHARS = settings.cards.single_pass_chars
