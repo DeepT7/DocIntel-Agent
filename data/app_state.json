@@ -2,6 +2,7 @@
   "scope": "/mnt/f/LLM/DocIntel_Agent/data/docs",
   "recent": [
     "/mnt/f/LLM/DocIntel_Agent/data/docs",
+    "/tmp/tmpbdwfnnc2",
     "/mnt/f/LLM/learning/papers",
     "/mnt/f/issue-spotting",
     "/mnt/f/LLM/DocIntel_Agent/data",
@@ -9,6 +10,9 @@
     "/mnt/f/LLM/DocIntel_Agent"
   ],
   "excluded_docs": [],
+  "settings": {
+    "auto_clean_days": 0
+  },
   "conversations": {
     "default": {
       "messages": [],
@@ -115,15 +119,107 @@
           "content": "Based on the retrieved context on DPO, here is a concise pseudo-code that captures the training procedure and loss components.\n\n# DPO Pseudo-code\n\nInput:\n- instruction(s) I\n- a set of human-preferred winning responses {y_w} and non-preferred losing responses {y_l}\n- reference policy πref (frozen SFT model)\n- hyperparameters β (KL penalty weight) and a sigmoid function σ\n\nFor each iteration:\n1. Sample candidate responses y from the current policy πθ given instruction I.\n2. Sample candidate responses y' from the reference policy πref given the same instruction I (optional).\n3. For each (I, y, y') in the preference pairs:\n   a. Compute the current log-probabilities:\n      - πθ(y|I) = log pπθ(y|I)\n      - πθ(y'|I) = log pπθ(y'|I)\n      - πref(y|I) = log pπref(y|I)   (frozen)\n      - πref(y'|I) = log pπref(y'|I) (frozen)\n   b. Compute the reward margin:\n      - margin = σ(πθ(y|I) - πθ(y'|I))\n   c. Compute the KL divergence:\n      - KL = D_KL(πθ(·|I) || πref(·|I))  (e.g., from token-level KL)\n   d. Compute the DPO loss for this pair:\n      - L = -log(margin) + β * KL\n4. Update πθ (e.g., via SGD or Adam) to minimize the total loss (summed over preference pairs).\n\nKey notes from the retrieved context:\n- DPO removes the need for an explicit reward model; it directly optimizes human preferences [Source 2] and proves that language models can infer implicit rewards from their own token probabilities [Source 8].\n- The loss encourages higher probability for the preferred response and lower probability for the dispreferred one while penalizing deviation from the reference policy (πref) through the KL term with hyperparameter β [Source 9].\n- Compared to RLHF, DPO is more resource-efficient and stable because it avoids training a separate reward model and uses a convex optimization approach [Source 1]."
         }
       ],
-      "active_docs": [
-        "post_training_technique.pdf"
+      "active_docs": [],
+      "primary_docs": [],
+      "last_used_docs": [],
+      "updated_at": 1794932373.365993
+    },
+    "e9a06459e5284ba39a75dcec26db0ed9": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "nội dung của langgraph-basics.md là gì vậy"
+        },
+        {
+          "role": "assistant",
+          "content": "Dựa vào nội dung của langgraph-basics.md, tài liệu này cung cấp các khái niệm cơ bản của LangGraph:\n\n- LangGraph mô hình hóa các quy trình tác nhân (agent workflows) dưới dạng một đồ thị gồm các nút và cạnh (graph of nodes and edges).\n- Một nút là một hàm Python nhận trạng thái (state) và trả về một bản cập nhật.\n- Trạng thái (state) được định nghĩa là một TypedDict, và mỗi nút trả về một dictionary một phần (partial dict) được hợp nhất vào trạng thái."
+        },
+        {
+          "role": "user",
+          "content": "còn memory.md thì sao"
+        },
+        {
+          "role": "assistant",
+          "content": "The retrieved context does not contain any content from memory.md. The available sources are only from langgraph-basics.md and they do not mention memory.md or describe its contents.\n\nTo determine the content of memory.md, I can retrieve the full document insight for it using the available documents. Would you like me to do that?"
+        },
+        {
+          "role": "user",
+          "content": "có file memory.md mà bạn liệt kê danh sách các file đang có xem"
+        },
+        {
+          "role": "assistant",
+          "content": "Có, trong bộ tài liệu đã có file **memory.md**.\n\nDựa vào danh sách file trong thư mục (dưới dạng tên file):\n\n<available_documents>\n- The Best Instruction-Tuning Data are Those That Fit.pdf\n- The False Promise of Imitating Proprietary LLMs.pdf\n- headed.pdf\n- langgraph-basics.md\n- memory.md\n- post_training_technique.pdf\n- sample.docx\n- sample.pdf\n</available_documents>\n\nTôi thấy **memory.md** nằm trong danh sách."
+        },
+        {
+          "role": "user",
+          "content": "vậy nội dung của nó là gì"
+        },
+        {
+          "role": "assistant",
+          "content": "Dựa trên nội dung được trích xuất từ tài liệu memory.md, nội dung của nó bao gồm:\n\n**2 phần chính:**\n\n1. **Memory (Bộ nhớ):**\n   - Short-term memory (bộ nhớ ngắn hạn) được scoped theo thread và được cung cấp bởi một checkpointer (khối đếm/check-point).\n   - Long-term memory (bộ nhớ dài hạn) là cross-thread (chung xuyên thread) và được cung cấp bởi một store (kho).\n\n2. **Checkpointers:**\n   - `MemorySaver` không giữ dữ liệu giữa các lần khởi động lại ứng dụng; trong môi trường sản xuất, bạn nên sử dụng `PostgresSaver` [Source 2].\n\nTóm lại, tài liệu này giải thích về mô hình bộ nhớ trong hệ thống: bộ nhớ ngắn hạn (thread-scoped, dùng checkpointer) và bộ nhớ dài hạn (cross-thread, dùng store), cùng lời khuyên khi nào nên dùng `PostgresSaver`."
+        },
+        {
+          "role": "user",
+          "content": "vậy còn sample.doc nó hiện gì vậy"
+        },
+        {
+          "role": "assistant",
+          "content": "The retrieved context includes two short snippets from **sample.docx**:\n\n- **Vector databases**\n  \"A vector database stores embeddings and supports similarity search.\" [Source 1]\n\n- **Qdrant**\n  \"Qdrant is an open-source vector database written in Rust.\" [Source 2]\n\nThese are the parts of **sample.doc** shown in the retrieved context. For a complete view (the entire document, not just the matching fragments), you can request the full document."
+        }
       ],
+      "active_docs": [],
+      "primary_docs": [],
+      "last_used_docs": [],
+      "updated_at": 1795269208.7372665
+    },
+    "9a4150cbc2cc42cc9549575ce60607f5": {
+      "messages": [],
+      "active_docs": [],
+      "primary_docs": [],
+      "last_used_docs": [],
+      "updated_at": 1795271993.3287408
+    },
+    "f5782703f4da4f53aaf6d066776f335f": {
+      "messages": [],
+      "active_docs": [],
+      "primary_docs": [],
+      "last_used_docs": [],
+      "updated_at": 1795325166.4199286
+    },
+    "conv-test": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "alpha cost"
+        },
+        {
+          "role": "assistant",
+          "content": "alpha costs 1."
+        }
+      ],
+      "active_docs": [],
+      "primary_docs": [],
+      "last_used_docs": [],
+      "updated_at": 1795488888.8031354
+    },
+    "c6a6093e09bc4d06ad8465472c8c0b20": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "mô thức IRAC là gì"
+        },
+        {
+          "role": "assistant",
+          "content": "The retrieved context does not include the concept or definition of the IRAC methodology. To answer your question, I can consult one of the available documents. Based on the document names, would you like me to look in `sample.pdf` or `sample.docx`? I will report the content and cite sources exactly as written.\n\nIf you prefer, I can also provide a brief external explanation."
+        }
+      ],
+      "active_docs": [],
       "primary_docs": [
         "post_training_technique.pdf",
         "The Best Instruction-Tuning Data are Those That Fit.pdf"
       ],
       "last_used_docs": [],
-      "updated_at": 1794932373.365993
+      "updated_at": 1795712670.0766008
     }
   }
 }

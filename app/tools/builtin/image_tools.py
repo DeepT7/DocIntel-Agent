@@ -1,29 +1,27 @@
-"""Image pipeline helpers + the ``view_image`` agent tool (Stage 1: disabled).
+"""Image helpers + the ``list_images`` / ``inspect_image`` agent tools.
 
-Ingestion keeps an ``image_stub`` (id + path + caption) in Qdrant and writes the
-actual PNG to ``data/index/assets/images/<file_id>/``. Because no VLM is called at
-ingest time, this module lets the answer step reach the stored image and its
-metadata by id.
+Ingestion writes the PNG to ``data/index/assets/images/<file_id>/`` and keeps an
+``image_stub`` in Qdrant. No VLM runs at ingest; the text-only answer model has
+two tools:
 
-Pipeline helpers (deterministic, called by ``rag_graph``):
-  ``hydrate_image_stubs`` — annotate retrieved stubs with the stored file path
-  and metadata so the answer prompt can point at the figure.
-  ``available_images``    — Document Card image manifest.
-
-The ``view_image`` tool is registered with ``enabled=False``: its schema exists
-and its handler works, but ``get_openai_tools()`` omits it until a VLM-backed
-stage opts in. Flipping ``enabled=True`` here is the only change needed later.
+  ``list_images``    discover figures the context did not show (metadata only).
+  ``inspect_image``  have a light VLM read one figure and return its text.
 """
 
 from __future__ import annotations
 
+import base64
+import mimetypes
 import re
 from pathlib import Path
 
 from pydantic import BaseModel, Field
 
+from app.core.config import IMAGE_MAX_ENTRIES, settings
+from app.core.prompts import build_image_inspect_prompt
 from app.core.scope import normalize_root
 from app.ingestion.raw_assets import read_raw_image
+from app.reasoning.generation import _describe_image
 from app.tools.base import ToolContext
 from app.tools.registry import register_tool
 
@@ -61,6 +59,7 @@ def _image_block(record: dict, caption: str) -> str:
         lines.append(f"Caption: {caption}")
     if record.get("page"):
         lines.append(f"Page: {record['page']}")
+    lines.append("_(Call the `inspect_image` tool with this image id to read its content.)_")
     return "\n".join(lines)
 
 
@@ -133,50 +132,157 @@ def available_images(scope: str | None, paths: list[str] | None = None) -> list[
     return images
 
 
+def _image_stub_entries(
+    images: list[dict],
+    *,
+    max_entries: int = IMAGE_MAX_ENTRIES,
+    caption_chars: int = 160,
+) -> list[dict]:
+    """Compact ``{asset_id, caption, path}`` entries for the ``list_images`` tool.
+
+    Captions are clipped: the tool is for discovery (id + a hint), and full
+    captions would overflow ``max_output_chars`` and truncate the JSON mid-string.
+    ``inspect_image`` sends the full caption to the VLM separately.
+    """
+    entries: list[dict] = []
+    for item in images[: max(0, int(max_entries))]:
+        caption = str(item.get("caption") or "").strip()
+        if len(caption) > caption_chars:
+            caption = caption[:caption_chars].rstrip() + "…"
+        entries.append(
+            {
+                "asset_id": item.get("image_id") or "",
+                "caption": caption,
+                "path": item.get("path") or item.get("file_name") or "",
+            }
+        )
+    return entries
+
+
 # --------------------------------------------------------------------------- #
-# Agent tool: view_image(image_id | image_path) — registered, disabled
+# Agent tool: list_images() — discover figures on demand
 # --------------------------------------------------------------------------- #
-class ViewImageArgs(BaseModel):
-    """Arguments for ``view_image``; supply either the id or the asset path."""
-
-    image_id: str = Field(
-        default="", description="Deterministic image id from an image stub."
-    )
-    image_path: str = Field(
-        default="", description="Asset path like 'images/<file_id>/<name>.png'."
-    )
+class ListImagesArgs(BaseModel):
+    """Arguments for ``list_images`` (no required input)."""
 
 
-def view_image_handler(args: ViewImageArgs, ctx: ToolContext) -> dict:
-    """Handler for the registered ``view_image`` tool."""
-    record = view_image(
-        args.image_id, args.image_path, out_dir=ctx.assets_dir
-    )
-    if not record:
-        return {
-            "error": "Image not found or invalid id/path.",
-            "image_id": args.image_id,
-            "image_path": args.image_path,
-        }
+@register_tool(
+    "list_images",
+    description=(
+        "List the figures (charts, diagrams, screenshots) available in the "
+        "selected documents, with each image id and caption. Metadata only: it "
+        "does not read image pixels. Call it when the context does not show the "
+        "figure you need, then call inspect_image with an id from the list."
+    ),
+    args_schema=ListImagesArgs,
+    max_output_chars=4000,
+)
+def list_images_handler(args: ListImagesArgs, ctx: ToolContext) -> dict:
+    """Handler for the registered ``list_images`` tool (no VLM, metadata only)."""
+    try:
+        images = available_images(ctx.scope_dir)
+    except Exception as error:  # never crash the answer turn
+        return {"error": f"{type(error).__name__}: {error}", "images": []}
+    entries = _image_stub_entries(images)
     return {
-        "image_id": record.get("asset_id") or args.image_id,
-        "image_path": record.get("image_path") or args.image_path,
-        "abs_path": record.get("abs_path") or "",
-        "width": record.get("width"),
-        "height": record.get("height"),
-        "page": record.get("page"),
-        "caption": record.get("caption") or "",
+        "count": len(entries),
+        "images": entries,
+        "hint": (
+            "Call inspect_image with an asset_id above to read that figure."
+            if entries
+            else "No figures available in the selected documents."
+        ),
     }
 
 
-register_tool(
-    "view_image",
+# --------------------------------------------------------------------------- #
+# Agent tool: inspect_image(asset_id, question)
+# --------------------------------------------------------------------------- #
+class InspectImageArgs(BaseModel):
+    """Arguments for ``inspect_image``.
+
+    ``asset_id`` is the deterministic image id shown in an image stub
+    (``<file_id>_<section>_p<n>``). ``question`` optionally focuses the reading
+    on one detail instead of a general description.
+    """
+
+    asset_id: str = Field(
+        ...,
+        description="Image id from an image stub (e.g. '<32-hex>_s1_p0').",
+    )
+    question: str | None = Field(
+        default=None,
+        description=(
+            "What to read from the image (e.g. 'the values on the y axis'). "
+            "Omit for a general description of the chart, diagram or numbers."
+        ),
+    )
+
+
+def _data_url(path: Path) -> str:
+    """Base64 ``data:`` URL for a stored image (OpenRouter inline images)."""
+    mime = mimetypes.guess_type(path.name)[0] or "image/png"
+    payload = base64.b64encode(path.read_bytes()).decode("ascii")
+    return f"data:{mime};base64,{payload}"
+
+
+def _record_context(record: dict, question: str) -> str:
+    """Caption/size/page context sent with the image to the VLM."""
+    parts: list[str] = []
+    caption = str(record.get("caption") or "").strip()
+    if caption:
+        parts.append(f"Caption: {caption[: settings.images.vision_context_chars]}")
+    if record.get("page"):
+        parts.append(f"Page: {record['page']}")
+    width, height = record.get("width"), record.get("height")
+    if width and height:
+        parts.append(f"Size: {width}x{height}")
+    if question.strip():
+        parts.append(f"Focus: {question.strip()}")
+    return "\n".join(parts)
+
+
+@register_tool(
+    "inspect_image",
     description=(
-        "Return one stored figure's file path and metadata (size, page, caption) "
-        "by image id or asset path. Use it to point the user at a specific figure."
+        "Read one stored figure (chart, diagram, table image, screenshot) with a "
+        "vision model and return its content as text. Use it when the retrieved "
+        "context points at an image stub whose visual content the question needs. "
+        "Pass the image id from the stub and, optionally, what to read from it."
     ),
-    args_schema=ViewImageArgs,
-    # Stage 1: VLM-backed reading is not configured, so keep the schema but do
-    # not advertise it to the LLM yet. Flip ``enabled`` when a VLM is available.
-    enabled=False,
-)(view_image_handler)
+    args_schema=InspectImageArgs,
+    max_output_chars=6000,
+)
+def inspect_image_handler(args: InspectImageArgs, ctx: ToolContext) -> dict:
+    """Handler for the registered ``inspect_image`` tool."""
+    record = view_image(args.asset_id, out_dir=ctx.assets_dir)
+    if not record:
+        return {
+            "error": "Image not found or invalid id.",
+            "asset_id": args.asset_id,
+        }
+    abs_path = str(record.get("abs_path") or "")
+    if not abs_path:
+        return {
+            "error": "Stored image file is missing on disk.",
+            "asset_id": args.asset_id,
+            "image_path": record.get("image_path") or "",
+        }
+    try:
+        data_url = _data_url(Path(abs_path))
+        prompt = build_image_inspect_prompt(
+            _record_context(record, args.question or ""),
+            max_words=settings.images.vision_max_words,
+        )
+        description = _describe_image(data_url, prompt)
+    except Exception as error:  # never crash the answer turn on a VLM failure
+        return {
+            "error": f"{type(error).__name__}: {error}",
+            "asset_id": args.asset_id,
+        }
+    return {
+        "asset_id": args.asset_id,
+        "caption": record.get("caption") or "",
+        "page": record.get("page"),
+        "description": description,
+    }

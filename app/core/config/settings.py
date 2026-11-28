@@ -27,6 +27,7 @@ from .generation import (
     TokenSettings,
 )
 from .graph import GraphSettings
+from .images import ImageSettings
 from .ingestion import IngestionSettings
 from .paths import PathsSettings
 from .retrieval import RetrievalSettings
@@ -59,6 +60,7 @@ class Settings(BaseSettings):
     graph: GraphSettings = Field(default_factory=GraphSettings)
 
     web_search: WebSearchSettings = Field(default_factory=WebSearchSettings)
+    images: ImageSettings = Field(default_factory=ImageSettings)
 
     cards: CardSettings = Field(default_factory=CardSettings)
     insights: InsightSettings = Field(default_factory=InsightSettings)

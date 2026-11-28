@@ -62,6 +62,18 @@ class PickFolderTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "powershell"):
                 folder_picker.pick_folder()
 
+    def test_native_windows_without_powershell_mentions_path(self):
+        with _kernel("10.0.22631"), mock.patch.object(
+            folder_picker.os, "name", "nt"
+        ), mock.patch.object(
+            folder_picker.shutil, "which", return_value=None
+        ):
+            with self.assertRaises(RuntimeError) as caught:
+                folder_picker.pick_folder()
+            message = str(caught.exception)
+            self.assertIn("PowerShell", message)
+            self.assertNotIn("WSL", message)
+
     def test_cancel_returns_none(self):
         with _kernel("6.8.0-generic"), mock.patch.object(
             folder_picker.os, "name", "posix"

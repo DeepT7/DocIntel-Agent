@@ -55,6 +55,7 @@ def _defaults() -> dict:
         "scope": None,
         "recent": [],
         "excluded_docs": [],
+        "settings": {"auto_clean_days": 0},
         "conversations": {DEFAULT_CONVERSATION: _new_conversation()},
     }
 
@@ -65,6 +66,12 @@ def _normalize(data: dict) -> dict:
     for key in ("scope", "recent", "excluded_docs"):
         if key in data:
             state[key] = data[key]
+
+    settings = data.get("settings")
+    if isinstance(settings, dict):
+        state["settings"].update(
+            {k: v for k, v in settings.items() if k in state["settings"]}
+        )
 
     conversations = data.get("conversations")
     if not isinstance(conversations, dict):
@@ -183,6 +190,26 @@ def set_scope(scope: str, conversation_id: str = DEFAULT_CONVERSATION) -> dict:
 
 def get_scope() -> str | None:
     return load().get("scope")
+
+
+# --------------------------------------------------------------------------- #
+# Settings (user preferences; persisted like everything else)
+# --------------------------------------------------------------------------- #
+def get_settings() -> dict:
+    return dict(load().get("settings") or {})
+
+
+def set_settings(values: dict) -> dict:
+    """Merge ``values`` into the saved settings and return the result."""
+
+    def apply(state: dict) -> dict:
+        settings = state.setdefault("settings", {})
+        for key, value in values.items():
+            if key in {"auto_clean_days"}:
+                settings[key] = value
+        return dict(settings)
+
+    return _mutate(apply)
 
 
 # --------------------------------------------------------------------------- #

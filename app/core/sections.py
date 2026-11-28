@@ -85,6 +85,21 @@ def _node(
     }
 
 
+def _child_number(parent_number: str, parent: dict) -> str:
+    """Derive a number for an unnumbered child from its parent's position.
+
+    Only a parent that already has a number can lend one, and the child index is
+    the number of siblings already attached. This keeps unnumbered headings
+    referable ("3.2") without inventing a number for a top-level untitled root,
+    which has no stable numerator to extend.
+    """
+    parent_number = str(parent_number or "").strip()
+    if not parent_number:
+        return ""
+    index = len(parent.get("children") or []) + 1
+    return f"{parent_number}.{index}"
+
+
 def build_section_tree(chunks: list[dict]) -> list[dict]:
     """Build the nested outline from chunk section metadata.
 
@@ -120,6 +135,12 @@ def build_section_tree(chunks: list[dict]) -> list[dict]:
             number = numbers[index] if index < len(numbers) else ""
             if not number:
                 number = split_section_number(title)[0]
+            parent_id = ids[index - 1] if index > 0 else None
+            if not number and parent_id and parent_id in nodes:
+                # A printed number is often only on a top-level heading. Carry
+                # the enclosing number down so an unnumbered subsection keeps a
+                # stable reference ("3.2" under "3") instead of an empty number.
+                number = _child_number(nodes[parent_id].get("number"), nodes[parent_id])
             node = _node(
                 section_id,
                 title,
@@ -129,7 +150,6 @@ def build_section_tree(chunks: list[dict]) -> list[dict]:
             )
             nodes[section_id] = node
 
-            parent_id = ids[index - 1] if index > 0 else None
             if parent_id and parent_id in nodes:
                 nodes[parent_id]["children"].append(node)
             else:
@@ -139,22 +159,29 @@ def build_section_tree(chunks: list[dict]) -> list[dict]:
 
 
 def flatten_sections(tree: list[dict]) -> list[dict]:
-    """Depth-first, reading-order view of the tree (no ``children`` key)."""
+    """Depth-first, reading-order view of the tree (no ``children`` key).
+
+    Each entry also carries ``breadcrumb`` (its ancestor titles joined by ``>``),
+    which lets callers tell two same-numbered sections apart.
+    """
     flat: list[dict] = []
 
-    def walk(nodes: list[dict]) -> None:
+    def walk(nodes: list[dict], ancestors: list[str]) -> None:
         for node in nodes:
+            title = node.get("title", "")
+            number = node.get("number", "")
             flat.append(
                 {
                     "id": node.get("id", ""),
-                    "title": node.get("title", ""),
+                    "title": title,
                     "level": int(node.get("level") or 1),
-                    "number": node.get("number", ""),
+                    "number": number,
+                    "breadcrumb": " > ".join([*ancestors, title]) if title else "",
                 }
             )
-            walk(node.get("children") or [])
+            walk(node.get("children") or [], [*ancestors, title] if title else ancestors)
 
-    walk(tree or [])
+    walk(tree or [], [])
     return flat
 
 

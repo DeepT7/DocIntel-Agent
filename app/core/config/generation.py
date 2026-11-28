@@ -128,9 +128,9 @@ class TokenSettings(ConfigGroup):
     chat_node: int = 200
     condense: int = 128
     classify_intent: int = 8
-    resolve_section: int = 120
     route: int = 600
     table_tool: int = 200
+    image_tool: int = 700
     document_card: int = 700
     insight_single: int = 900
     insight_map: int = 400

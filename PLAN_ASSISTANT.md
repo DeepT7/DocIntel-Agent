@@ -73,7 +73,7 @@ app/retrieval/embedding_cache_store.py  embedding cache SQLite (text hash -> flo
 app/capabilities/sources.py  list_sources(scope)
 app/capabilities/sync.py     sync(scope)
 app/capabilities/ask.py      ask(scope, query, history, allow_external, doc_paths)
-app/capabilities/workspace.py list_files(scope)  # nguồn của <available_documents>
+app/core/scope.py list_files(scope)  # nguồn của <available_documents>
 app/capabilities/insights.py summarize_source / get_insight / list_insights
 app/reasoning/rag_graph.py   run_rag(query, history, scope, doc_paths, allow_external)
 app/jobs.py                  submit / get / list_jobs
@@ -99,6 +99,7 @@ app/server/main.py           FastAPI + trang Main HTML
 | GET | `/api/card` | `?scope=&path=` | thẻ của một file |
 | POST | `/api/registry` | `{scope?, force?}` | dựng thẻ còn thiếu (job nền) → `{job_id}` |
 | POST | `/api/ask` | `{query, scope?, conversation_id?, path?, paths?, top_k?, history?, use_session?, use_selection?, notes?, allow_external?, thinking?, save?}` | `{answer, intent, scope_mode, conversation_id, standalone_query, sources, scope, doc_paths, routed_queries}` |
+| POST | `/api/ask/stream` | cùng body với `/api/ask` | SSE (`text/event-stream`): nhiều `status {message}` rồi `done` (nguyên response `/api/ask`) hoặc `error {message}` + `done` |
 | GET | `/api/session` | `?conversation_id=` | lịch sử hội thoại `[{role,content}]` |
 | POST | `/api/session/clear` | `{conversation_id?}` | `{session: []}` |
 | POST | `/api/conversation/new` | — | `{conversation_id}` (chat mới, rỗng) |
@@ -162,7 +163,7 @@ Chỉ mở **một** tiến trình dùng Qdrant tại một thời điểm.
 
 **Intent routing (chat / followup / question)**: mỗi lượt qua `classify_node` — utility model phân loại (đa ngữ, không liệt kê từ khoá). `chat` → `chat_node` (không retrieval); `followup` → condense → retrieval trong hội thoại; `question` → retrieval **toàn folder** (bỏ condense). Fail-safe → `question`. Pattern LlamaIndex RouterQueryEngine / semantic router.
 
-**File manifest trong mỗi lượt answer**: `answer_node` đọc `list_files(scope)` và chèn danh sách tên file vào **user message**, ngay dưới `<context>` và trên câu hỏi (`<available_documents>`). Nhờ đó "có bao nhiêu file" / "liệt kê file" được trả lời từ metadata mà không route sang node riêng và không tốn thêm LLM call; retrieval vẫn chạy. System prompt nói rõ danh sách là **metadata**, không phải bằng chứng nội dung. Nhánh `workspace` cũ (node + intent + `build_workspace_answer`) đã bỏ; `capabilities/workspace.py:list_files` vẫn là nguồn dữ liệu.
+**File manifest trong mỗi lượt answer**: `answer_node` đọc `list_files(scope)` và chèn danh sách tên file vào **user message**, ngay dưới `<context>` và trên câu hỏi (`<available_documents>`). Nhờ đó "có bao nhiêu file" / "liệt kê file" được trả lời từ metadata mà không route sang node riêng và không tốn thêm LLM call; retrieval vẫn chạy. System prompt nói rõ danh sách là **metadata**, không phải bằng chứng nội dung. Nhánh `workspace` cũ (node + intent + `build_workspace_answer`) đã bỏ; `core/scope.py:list_files` vẫn là nguồn dữ liệu.
 
 **Cô lập hội thoại (IMP-003)**: state hai cấp — app-level (`scope`, `recent`, `excluded_docs`) và conversation-level (`conversations[conv_id]` với `messages`, `active_docs`, `primary_docs`, `last_used_docs`). `new_conversation()` tạo id mới rỗng; mỗi `/api/ask` mang `conversation_id` → `last_used_docs` **per-conversation**, không rò rỉ. `set_scope` reset chat đang mở + working set mọi chat (path thuộc folder cũ). **Graph không đọc `app_state`**: `main.ask` nạp theo `conv_id` rồi truyền vào `run_rag` (DI qua `RAGState`); node chỉ đọc `state`.
 
@@ -191,6 +192,8 @@ Chọn theo **nội dung** (file_name + title + summary). `rewritten_queries` (E
 **Small-to-big**: sau retrieval, mở rộng mỗi chunk trúng ra **cả mục của nó** (`section_chunks` exact, `include_descendants=False`) trước khi trả lời — fix "PDF có thông tin mà không trả lời được".
 
 **Q&A local-first**: `/api/ask` mặc định `allow_external=false` → retrieval yếu trả lời trung thực, **không gửi query lên web**. Bật external (Tavily web search) khi `allow_external=true`.
+
+**Tiến trình realtime (SSE)**: `/api/ask/stream` chạy đúng một lượt như `/api/ask` (dùng chung `decide_turn` + `_finish_turn`, không lưu câu trả lời hai lần) nhưng đẩy trạng thái qua Server-Sent Events trước khi có đáp án: `ask` → "Đang tìm ngữ cảnh…"; `answer_node` → "Đang chuẩn bị ngữ cảnh…", mỗi tool call một dòng (`_describe_tool_call`: "Đang đọc bảng <id>…", "Đang tổng hợp insight tài liệu <file>…", `read_section`, `web_search`…), rồi "Đang tổng hợp câu trả lời…". Cơ chế: `app/reasoning/streaming.py` — callback `emit(event, data)` truyền qua `run_rag(emit=…)`/`cap_ask`; node đọc emitter từ `contextvars` trong `answer_node` (`emit_status`), nên không đổi chữ ký node; luồng chạy trong thread nền (`stream_events`) và ghi frame vào queue có giới hạn, kèm heartbeat `: keep-alive` mỗi 15s. `done` mang nguyên body `/api/ask`; lỗi → event `error` rồi `done`. UI (`app.js: streamAsk`) đọc stream bằng `fetch` + `ReadableStream` (EventSource không gửi được JSON body) và cập nhật dòng "Đang…" tại chỗ. Đáp án vẫn về một lần trong `done` (không stream từng token), vì vòng tool cần kết quả trọn vẹn để quyết định có gọi tool tiếp hay không.
 
 - `rag_graph` import **không bắt buộc** `TAVILY_API_KEY` (thiếu key chỉ trả lỗi mềm cho external search) → Q&A nội bộ chạy hoàn toàn bằng OpenRouter.
 - Dev embedded Qdrant: tránh `--reload` (mỗi reload mở lại storage). `sources` rỗng → `POST /api/sync`. Ổn định hơn: bỏ `--reload` hoặc Qdrant server mode.

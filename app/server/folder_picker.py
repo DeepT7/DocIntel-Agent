@@ -140,6 +140,16 @@ def _uses_windows_dialog() -> bool:
     return _is_wsl() or os.name == "nt"
 
 
+def _powershell_hint() -> str:
+    if _is_wsl():
+        return (
+            "powershell.exe not found; enable WSL interop or type the path"
+        )
+    return (
+        "PowerShell not found on PATH; type the folder path instead"
+    )
+
+
 def _run(command: list[str]) -> str | None:
     try:
         result = subprocess.run(
@@ -167,9 +177,7 @@ def pick_folder() -> str | None:
     try:
         if _uses_windows_dialog():
             if shutil.which("powershell.exe") is None:
-                raise RuntimeError(
-                    "powershell.exe not found; enable WSL interop or type the path"
-                )
+                raise RuntimeError(_powershell_hint())
             return _run(
                 ["powershell.exe", "-NoProfile", "-STA", "-Command", _POWERSHELL_SCRIPT]
             )

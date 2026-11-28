@@ -5,12 +5,12 @@ import statistics
 from pathlib import Path 
 
 from app.reasoning.rag_graph import run_rag, flush_traces
-from app.core.config import OPENROUTER_UTILITY_MODELS
+from app.core.config import OPENROUTER_UTILITY_MODELS, settings
 from app.core.text import clean_data
 from app.core.prompts import build_judge_prompt
 
-QUESTION_PATH = Path("data/eval/questions.json")
-OUT_DIR = Path("output/answer_eval")
+QUESTION_PATH = settings.paths.eval_questions
+OUT_DIR = settings.paths.output_dir / "answer_eval"
 ANSWERS_PATH = OUT_DIR / "answers.json"
 JUDGEMENTS_PATH = OUT_DIR / "judgements.json"
 REPORT_PATH = OUT_DIR / "report.json"

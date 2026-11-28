@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from .base import ConfigGroup, env_str
 
@@ -12,7 +12,9 @@ class StoreSettings(ConfigGroup):
     # an HTTP endpoint to use a real Qdrant server instead, which allows many
     # processes to share the same data concurrently.
     qdrant_url: str = Field(default_factory=lambda: env_str("QDRANT_URL", default=""))
-    qdrant_path: Path = Path("output/qdrant_db")
+    # Empty means "use ``paths.qdrant_path``"; set explicitly to override only
+    # the embedded storage folder.
+    qdrant_path: Path | None = None
     collection: str = "docs_local"
 
     # Native hybrid search: one dense (semantic) and one sparse (BM25) vector
@@ -29,3 +31,12 @@ class StoreSettings(ConfigGroup):
     # Retry before giving up on opening the embedded store (reload hand-over).
     open_retries: int = 5
     open_retry_delay: float = 0.6
+
+    @model_validator(mode="after")
+    def _fill_path(self) -> "StoreSettings":
+        """Fall back to ``paths.qdrant_path`` when no explicit override is set."""
+        if self.qdrant_path is None:
+            from .paths import PathsSettings
+
+            object.__setattr__(self, "qdrant_path", PathsSettings().qdrant_path)
+        return self

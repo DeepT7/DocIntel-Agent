@@ -1,17 +1,11 @@
-"""Reasoning-graph caps, gating thresholds and section-resolution heuristics."""
+"""Reasoning-graph caps, gating thresholds and tool budgets."""
 
 from .base import ConfigGroup
 
 
 class GraphSettings(ConfigGroup):
-    # Section resolution is one fast call per focused document; cap the fan-out.
-    max_section_docs: int = 3
-    # Total chunks pulled from resolved sections across all documents.
+    # Total chunks kept per retrieval turn (table-locked hits plus vectors).
     max_section_chunks: int = 24
-    # Lower bound for the section cap once top_k is reserved.
-    section_cap_floor: int = 6
-    # Per-document chunk budget floor when splitting the section cap.
-    section_per_doc_floor: int = 4
 
     # Small-to-big expansion (answer node widens each chunk to its section).
     section_expand_per_section: int = 4
@@ -23,11 +17,11 @@ class GraphSettings(ConfigGroup):
 
     # Route: max rewritten sub-queries kept per turn.
     route_max_queries: int = 3
-    # Section resolver: max canonical ids kept.
-    section_ids_max: int = 4
-    # Section-query heuristic: minimum title specificity before matching.
-    section_query_min_title_chars: int = 12
-    section_query_min_title_words: int = 2
+
+    # ``read_section`` tool: char budget for one section read. Above it the tool
+    # returns the section intro plus its children (ids + sizes) instead of raw
+    # text, so the model narrows down rather than receiving a truncated body.
+    section_read_max_chars: int = 12000
 
     # Table hydration: inline rows injected into the answer context per table.
     table_max_rows: int = 40
@@ -38,9 +32,14 @@ class GraphSettings(ConfigGroup):
     table_tool_context_chars: int = 6000
 
     # Bounded tool-calling loop in answer_node: max rounds of LLM -> tool calls.
-    # 0 disables provider-side tools (plain single-pass generation).
-    tool_loop_max_rounds: int = 2
+    # 0 disables provider-side tools (plain single-pass generation). Reading one
+    # section can take list_sections -> read_section -> read_section(offset), so
+    # the budget must allow a short chain, not just a single call.
+    tool_loop_max_rounds: int = 5
     # Tool results injected into the answer context per round, in chars.
     tool_result_max_chars: int = 6000
     # Cap on one document summary returned by ``get_document_insight``.
     insight_tool_max_chars: int = 4000
+
+    # Image tool: max figure stubs (id + caption) listed for the answer model.
+    image_max_entries: int = 12

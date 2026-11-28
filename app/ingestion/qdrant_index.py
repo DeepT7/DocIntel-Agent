@@ -225,21 +225,46 @@ def index_paths(root: Path, rel_paths: Iterable[str]) -> tuple[list[dict], int]:
 
     Returns ``(chunks, embeddings_computed)``. This is the single-file entry
     point used by the watcher; it never scans the rest of the folder.
+
+    A file that cannot be parsed (password-protected PDF, corrupt bytes, bad
+    encoding) is skipped and reported in ``errors`` instead of aborting the
+    whole batch, so one broken document never blocks the rest of the folder.
     """
+    chunks, embeddings_computed, _ = index_paths_detailed(root, rel_paths)
+    return chunks, embeddings_computed
+
+
+@_serialized
+def index_paths_detailed(
+    root: Path, rel_paths: Iterable[str]
+) -> tuple[list[dict], int, dict[str, str]]:
+    """Like ``index_paths`` but also returns ``{rel_path: error}`` for failures."""
     root = Path(root)
     client = get_client()
     _ensure_collection(client)
 
     chunks: list[dict] = []
+    errors: dict[str, str] = {}
     for rel_path in dict.fromkeys(rel_paths):
         path = root / rel_path
         if not path.is_file():
             continue
+        try:
+            file_chunks = build_chunks_for_file(root, path)
+        except Exception as error:
+            errors[rel_path] = _describe_parse_error(error)
+            print(f"warning: could not index {rel_path}: {errors[rel_path]}")
+            continue
         _delete_file_points(client, file_id_for(rel_path))
-        chunks.extend(build_chunks_for_file(root, path))
+        chunks.extend(file_chunks)
 
     embeddings_computed = _embed_chunks(chunks)
-    return chunks, embeddings_computed
+    return chunks, embeddings_computed, errors
+
+
+def _describe_parse_error(error: Exception) -> str:
+    message = str(error).strip()
+    return message or type(error).__name__
 
 
 # --------------------------------------------------------------------------- #

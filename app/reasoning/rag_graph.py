@@ -26,6 +26,7 @@ from app.core.tracing import (
     update_current_span,
 )
 from app.reasoning import answer_nodes, conversation_nodes, retrieval_nodes
+from app.reasoning.streaming import install_emitter, make_emitter, reset_emitter
 
 # Register builtin agent tools (including ``web_search``) so ``get_openai_tools``
 # in the answer loop can advertise them.
@@ -66,27 +67,39 @@ def run_rag(
     thinking: bool = False,
     intent: str | None = None,
     queries: list[str] | None = None,
+    emit=None,
 ) -> RAGState:
+    """Run the graph once.
+
+    ``emit`` (optional) receives ``(event, data)`` dicts for public progress
+    events; nodes publish status lines through ``app.reasoning.streaming``.
+    Without an emitter the turn behaves exactly as before.
+    """
     query = clean_text(query)
     history = chat_history or []
-    with trace_context(
-        trace_name="run_rag",
-        tags=["rag"],
-        metadata={"query": query, "turns": len(history) // 2, "scope": scope, "doc_paths": doc_paths},
-    ):
-        result = graph.invoke(
-            {
-                "query": query,
-                "chat_history": history,
-                "scope": scope,
-                "doc_paths": doc_paths,
-                "top_k": top_k,
-                "allow_external": allow_external,
-                "thinking": thinking,
-                "intent": intent,
-                "queries": queries or [],
-            }
-        )
+    token = install_emitter(make_emitter(emit)) if emit is not None else None
+    try:
+        with trace_context(
+            trace_name="run_rag",
+            tags=["rag"],
+            metadata={"query": query, "turns": len(history) // 2, "scope": scope, "doc_paths": doc_paths},
+        ):
+            result = graph.invoke(
+                {
+                    "query": query,
+                    "chat_history": history,
+                    "scope": scope,
+                    "doc_paths": doc_paths,
+                    "top_k": top_k,
+                    "allow_external": allow_external,
+                    "thinking": thinking,
+                    "intent": intent,
+                    "queries": queries or [],
+                }
+            )
+    finally:
+        if token is not None:
+            reset_emitter(token)
     answer = result.get("answer", "")
     update_current_span(output=answer, query=query, num_sources=len(result.get("sources", [])))
     set_trace_io(input=query, output=answer)

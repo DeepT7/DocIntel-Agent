@@ -54,10 +54,6 @@ class RAGState(TypedDict):
     chat_history: NotRequired[list[dict]]
     intent: NotRequired[str]  # "chat" (small talk / meta) or "question"
     standalone_query: NotRequired[str]
-    # path -> canonical section ids resolved by the self-query. A parent id
-    # expands to its subtree in section_chunks.
-    section_locks: NotRequired[dict[str, list[str]]]
-    section_locked_chunk_ids: NotRequired[list[str]]
     queries: NotRequired[list[str]]  # router's sub-queries (multi-query retrieval)
     retrieved_chunks: NotRequired[list[RetrievedChunk]]
     context: NotRequired[str]

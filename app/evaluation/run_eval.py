@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from app.retrieval.retrieve import vector_search, dense_search
+from app.core.config import settings
 from app.core.tracing import (
     observe as _observe,
     update_current_span as _update_current_span,
@@ -17,15 +18,16 @@ RETRIEVERS = {
     "hybrid": vector_search,
 }
 
-CACHE_PATH = Path("output/eval_cache.json")
-REPORT_PATH = Path("output/eval_report.json")
-CORPUS_PATH = Path("data/chunks/corpus.jsonl")
+CACHE_PATH = settings.paths.output_dir / "eval_cache.json"
+REPORT_PATH = settings.paths.output_dir / "eval_report.json"
+CORPUS_PATH = settings.paths.chunks_dir / "corpus.jsonl"
 
 
 # --------------------------------------------------------------------------- #
 # Data
 # --------------------------------------------------------------------------- #
-def load_questions(path: str = "data/eval/questions.json") -> list[dict]:
+def load_questions(path: str | None = None) -> list[dict]:
+    path = Path(path or settings.paths.eval_questions)
     doc = json.loads(Path(path).read_text(encoding="utf-8"))
     return doc["questions"]
 
@@ -221,7 +223,7 @@ def main():
     parser = argparse.ArgumentParser(description="Evaluate retrievers on the eval question set.")
     parser.add_argument("--retriever", choices=[*RETRIEVERS, "all"], default="all")
     parser.add_argument("--k", nargs="+", type=int, default=[1, 3, 5, 10], help="One or more k values")
-    parser.add_argument("--questions", type=str, default="data/eval/questions.json")
+    parser.add_argument("--questions", type=str, default=str(settings.paths.eval_questions))
     parser.add_argument("--limit", type=int, default=None, help="Run only the first N questions for a quick check")
     parser.add_argument("--no-cache", action="store_true", help="Ignore the cache and re-run retrieval")
     parser.add_argument("--delay", type=float, default=0.0, help="Seconds to sleep between questions (avoid rate limits)")

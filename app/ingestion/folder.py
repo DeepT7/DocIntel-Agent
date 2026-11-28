@@ -38,6 +38,7 @@ from app.ingestion.qdrant_index import (
     CACHE_PATH,
     INDEX_LOCK,
     index_paths,
+    index_paths_detailed,
     remove_paths,
 )
 from app.ingestion.sync import sync_folder
@@ -50,6 +51,7 @@ __all__ = [
     "file_hash",
     "file_id_for",
     "index_paths",
+    "index_paths_detailed",
     "point_id_for",
     "remove_paths",
     "sync_folder",

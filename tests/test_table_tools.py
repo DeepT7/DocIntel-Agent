@@ -231,7 +231,7 @@ class AnswerNodeInjectionTest(unittest.TestCase):
 
         captured = {}
 
-        def fake_generate_answer(query, context, thinking=False):
+        def fake_generate_answer(query, context, thinking=False, available_documents=None):
             captured["context"] = context
             return "alpha costs 1."
 

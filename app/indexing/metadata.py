@@ -139,6 +139,16 @@ class MetadataCache:
             ).fetchall()
         return {row["rel_path"]: dict(row) for row in rows}
 
+    def failed(self, scope: str) -> list[dict]:
+        """Files whose last indexing attempt failed, with the error message."""
+        with self._db() as conn:
+            rows = conn.execute(
+                "SELECT rel_path, error, updated_at FROM file_state "
+                "WHERE scope = ? AND status = 'error' ORDER BY rel_path",
+                (scope,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def counts(self, scope: str) -> dict:
         with self._db() as conn:
             rows = conn.execute(
@@ -398,6 +408,19 @@ class MetadataCache:
                 "SELECT * FROM scope_state WHERE scope = ?", (scope,)
             ).fetchone()
         return dict(row) if row else None
+
+    def scopes(self) -> list[str]:
+        """Every scope present either in scope_state or in file_state."""
+        with self._db() as conn:
+            rows = conn.execute(
+                "SELECT scope FROM scope_state UNION SELECT scope FROM file_state"
+            ).fetchall()
+        return [row["scope"] for row in rows]
+
+    def remove_scope_state(self, scope: str) -> None:
+        with self._db() as conn:
+            conn.execute("DELETE FROM scope_state WHERE scope = ?", (scope,))
+
 
 
 _CACHE: MetadataCache | None = None

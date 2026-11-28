@@ -20,7 +20,7 @@ from typing import Optional
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -28,6 +28,7 @@ from app import app_state, jobs
 from app.core.config import PRIMARY_DOCS_MAX
 from app.core.scope import validate_folder
 from app.indexing.manager import get_manager
+from app.reasoning.streaming import stream_events
 from app.capabilities.ask import (
     answer_without_context as cap_answer_without_context,
     ask as cap_ask,
@@ -69,6 +70,15 @@ def _sync_scope(scope: str) -> dict:
 async def lifespan(_app: FastAPI):
     """Start the background indexer/watcher for the remembered folder."""
     manager = get_manager()
+    # Drop stale scopes (TTL) and orphaned derived files before serving.
+    try:
+        from app.indexing.maintenance import run_auto_prune
+
+        stats = run_auto_prune()
+        if stats.get("pruned") or stats.get("orphans"):
+            print(f"maintenance: {stats}")
+    except Exception as error:
+        print(f"warning: maintenance failed: {error}")
     scope = app_state.get_scope()
     if scope:
         try:
@@ -146,6 +156,11 @@ class SelectionRequest(BaseModel):
 class RegistryRequest(BaseModel):
     scope: Optional[str] = None
     force: bool = False
+
+
+class PrefsRequest(BaseModel):
+    # Days without use after which a folder is auto-cleaned; 0 disables it.
+    auto_clean_days: Optional[int] = None
 
 
 def _resolve_scope(scope: Optional[str]) -> str | None:
@@ -243,6 +258,76 @@ def file_content(
 def index_status(scope: Optional[str] = None) -> dict:
     """Watcher mode, queue depth and file-state counters."""
     return get_manager().status(_resolve_scope(scope))
+
+
+@app.get("/api/index/failures")
+def index_failures(scope: Optional[str] = None) -> list[dict]:
+    """Files whose last indexing attempt failed, with the reason (for the UI)."""
+    from app.indexing.metadata import get_cache
+
+    target = _resolve_scope(scope)
+    if not target:
+        return []
+    return get_cache().failed(target)
+
+
+@app.post("/api/prune")
+def prune(scope: Optional[str] = None, orphans: bool = False) -> dict:
+    """Manually drop one folder's index, or clean orphaned registry/insights."""
+    from app.indexing.maintenance import prune_orphans, prune_scope
+
+    if orphans:
+        return prune_orphans()
+    target = _resolve_scope(scope)
+    if not target:
+        raise HTTPException(status_code=400, detail="no scope selected")
+    return {"scope": target, **prune_scope(target)}
+
+
+def _effective_ttl_days() -> int:
+    """User setting when set to a positive value, else the config default."""
+    from app.core.config import SCOPE_TTL_DAYS
+
+    stored = app_state.get_settings().get("auto_clean_days")
+    if isinstance(stored, int) and stored > 0:
+        return stored
+    return int(SCOPE_TTL_DAYS or 0)
+
+
+@app.get("/api/settings")
+def get_settings() -> dict:
+    """Cleanup preferences plus the folders currently held in the index."""
+    from app.indexing.maintenance import _scope_last_used
+    from app.indexing.metadata import get_cache
+
+    cache = get_cache()
+    folders = []
+    for scope in cache.scopes():
+        state = cache.scope_state(scope) or {}
+        folders.append(
+            {
+                "scope": scope,
+                "files": len(cache.rows(scope)),
+                "last_used": _scope_last_used(state, list(cache.rows(scope).values())),
+            }
+        )
+    folders.sort(key=lambda f: f["last_used"], reverse=True)
+    return {
+        "auto_clean_days": app_state.get_settings().get("auto_clean_days", 0),
+        "ttl_days": _effective_ttl_days(),
+        "folders": folders,
+    }
+
+
+@app.post("/api/settings")
+def update_settings(request: PrefsRequest) -> dict:
+    values = {}
+    if request.auto_clean_days is not None:
+        if request.auto_clean_days < 0:
+            raise HTTPException(status_code=400, detail="days must be >= 0")
+        values["auto_clean_days"] = int(request.auto_clean_days)
+    app_state.set_settings(values)
+    return get_settings()
 
 
 @app.get("/api/sources")
@@ -477,6 +562,88 @@ def ask(request: AskRequest) -> dict:
             queries=plan.queries or None,
         )
 
+    return _finish_turn(request, plan, result, conv_id)
+
+
+@app.post("/api/ask/stream")
+def ask_stream(request: AskRequest) -> StreamingResponse:
+    """Same turn as ``/api/ask``, pushed as Server-Sent Events.
+
+    Event contract (each ``data`` is JSON):
+
+        ``status``  {"message": "...", "type": "status"}  progress while tools run
+        ``done``    the full ``/api/ask`` response body
+        ``error``   {"message": "..."}  a failed turn; ``done`` still follows
+
+    Status lines reach the browser *during* retrieval and the tool loop
+    ("Reading table ...", "Summarizing insight for document ..."), so the wait is
+    explained before the answer arrives in ``done``. The browser gets a live
+    progress line rather than a frozen spinner; the answer itself still arrives
+    whole (tool loops cannot stream tokens without weakening the loop).
+    """
+    scope = _resolve_scope(request.scope)
+    if not scope:
+        raise HTTPException(status_code=400, detail="no scope selected")
+    conv_id = request.conversation_id or app_state.DEFAULT_CONVERSATION
+
+    def body(emit) -> None:
+        try:
+            plan = decide_turn(request, scope, conv_id)
+        except Exception as error:  # noqa: BLE001 - surface as an SSE error
+            print(f"ask_stream: routing failed ({error})")
+            emit("error", {"message": str(error) or "routing failed"})
+            return
+
+        working = app_state.get_active_docs(conv_id)
+        if plan.mentions:
+            app_state.set_active_docs([*working, *plan.mentions], conv_id)
+
+        if plan.no_context:
+            result = cap_answer_without_context(
+                scope,
+                request.query,
+                chat_history=plan.history,
+                notes=request.notes,
+                files=plan.source_files,
+                thinking=request.thinking,
+                emit=emit,
+            )
+        else:
+            result = cap_ask(
+                scope,
+                request.query,
+                chat_history=plan.history,
+                allow_external=request.allow_external,
+                thinking=request.thinking,
+                doc_paths=plan.target or None,
+                top_k=request.top_k,
+                intent=plan.intent,
+                queries=plan.queries or None,
+                emit=emit,
+            )
+
+        emit("done", _finish_turn(request, plan, result, conv_id))
+
+    return StreamingResponse(
+        stream_events(body),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            # Disable proxy buffering (nginx) so status lines arrive immediately.
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+def _finish_turn(
+    request: AskRequest, plan: TurnPlan, result: dict, conv_id: str
+) -> dict:
+    """Post-answer bookkeeping shared by ``/api/ask`` and ``/api/ask/stream``.
+
+    Remembering the scope, learning the focus and saving the turn happen in one
+    place, so the streaming endpoint cannot drift from the plain one.
+    """
     # Remember the exact scope used this turn; the next follow-up inherits it.
     app_state.set_last_used_docs(plan.target or [], conv_id)
 

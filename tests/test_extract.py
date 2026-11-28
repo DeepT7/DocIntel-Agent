@@ -61,6 +61,34 @@ class CanonicalMarkdownTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 canonical_markdown(path)
 
+    def test_corrupt_pdf_reports_a_clear_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "broken.pdf"
+            path.write_bytes(b"%PDF-1.4 not really a pdf")
+            with self.assertRaises(ValueError) as caught:
+                canonical_markdown(path)
+            self.assertIn("cannot open PDF", str(caught.exception))
+
+    def test_password_protected_pdf_reports_a_clear_error(self):
+        try:
+            import pymupdf
+        except ImportError:  # pragma: no cover - pymupdf ships with the app
+            self.skipTest("pymupdf not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "locked.pdf"
+            document = pymupdf.open()
+            document.new_page().insert_text((72, 72), "secret")
+            document.save(
+                str(path),
+                encryption=pymupdf.PDF_ENCRYPT_AES_256,
+                owner_pw="owner",
+                user_pw="user",
+            )
+            document.close()
+            with self.assertRaises(ValueError) as caught:
+                canonical_markdown(path)
+            self.assertIn("password-protected", str(caught.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

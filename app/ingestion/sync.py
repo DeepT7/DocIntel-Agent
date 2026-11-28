@@ -23,7 +23,7 @@ from app.ingestion.qdrant_index import (
     _ensure_collection,
     _serialized,
     cache_line_count,
-    index_paths,
+    index_paths_detailed,
     prune_cache,
     remove_paths,
 )
@@ -88,6 +88,17 @@ def _sync_outlines(root: Path, hashes: dict, chunks_by_path: dict, deleted: list
         return {"updated": 0, "deleted": 0, "error": str(error)}
 
 
+def _remove_insights(root: Path, deleted: list[str]) -> None:
+    """Drop cached insights of documents removed from the folder."""
+    try:
+        from app.capabilities.insights import remove_insight
+
+        for rel_path in deleted:
+            remove_insight(str(root), rel_path)
+    except Exception as error:
+        print(f"warning: could not remove cached insights: {error}")
+
+
 def _maybe_prune_cache(client, stats: dict) -> None:
     """Threshold-based cleanup: only when the cache has grown well past the index."""
     live_count = client.count(collection_name=QDRANT_COLLECTION).count
@@ -123,10 +134,12 @@ def sync_folder(root: Path = DOCS_DIR, reset: bool = False, auto_prune: bool = T
     deleted = diff.deleted
     if deleted:
         remove_paths(deleted)
+        _remove_insights(root, deleted)
 
-    chunks, embeddings_computed = index_paths(root, changed)
+    chunks, embeddings_computed, failed = index_paths_detailed(root, changed)
     chunks_by_path = _group_by_path(chunks)
 
+    indexed = [rel_path for rel_path in changed if rel_path not in failed]
     cache.mark_indexed_many(
         scope,
         [
@@ -136,10 +149,12 @@ def sync_folder(root: Path = DOCS_DIR, reset: bool = False, auto_prune: bool = T
                 len(chunks_by_path.get(rel_path, [])),
                 INDEX_VERSION,
             )
-            for rel_path in changed
+            for rel_path in indexed
         ],
     )
-    for rel_path in changed:
+    for rel_path, message in failed.items():
+        cache.mark_error(scope, files.get(rel_path), rel_path, message, INDEX_VERSION)
+    for rel_path in indexed:
         if not chunks_by_path.get(rel_path):
             print(f"warning: no extractable text in {rel_path} (scanned/image PDF?)")
     if deleted:
@@ -149,7 +164,7 @@ def sync_folder(root: Path = DOCS_DIR, reset: bool = False, auto_prune: bool = T
     # chunks just written (changed files) or from Qdrant once (missing/stale
     # cards). Chat then reads the tree from the RAM-cached registry instead of
     # scrolling Qdrant on every turn.
-    changed_hashes = {rel_path: hashes[rel_path] for rel_path in changed}
+    changed_hashes = {rel_path: hashes[rel_path] for rel_path in indexed}
     stats_cards = _sync_outlines(root, changed_hashes, chunks_by_path, deleted)
 
     stats = {
@@ -159,6 +174,7 @@ def sync_folder(root: Path = DOCS_DIR, reset: bool = False, auto_prune: bool = T
         "chunks_reindexed": len(chunks),
         "embeddings_computed": embeddings_computed,
         "outlines": stats_cards,
+        "failed": failed,
     }
 
     cache.set_scope_state(

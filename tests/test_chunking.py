@@ -70,8 +70,8 @@ class TableStubTest(unittest.TestCase):
             stub = stubs[0]
             self.assertIn("Columns: Item, Cost", stub["text"])
             self.assertIn("Row Entities: alpha, beta", stub["text"])
-            self.assertIn("Total Rows: 2", stub["text"])
-            self.assertIn("[TABLE STUB | ID:", stub["text"])
+            self.assertNotIn("Total Rows:", stub["text"])
+            self.assertNotIn("[TABLE STUB | ID:", stub["text"])
             self.assertEqual(stub["headers"], ["Item", "Cost"])
             self.assertEqual(stub["row_count"], 2)
             self.assertTrue(stub["asset_id"].endswith("_t0"))
@@ -98,8 +98,8 @@ class ImageStubTest(unittest.TestCase):
             self.assertEqual(stub["asset_path"], "images/abc/img.png")
             self.assertEqual(stub["caption"], "Figure 1: Architecture")
             self.assertTrue(stub["asset_id"].endswith("_s0_p0"))
-            self.assertIn("[IMAGE STUB | ID:", stub["text"])
-            self.assertIn("Caption: Figure 1: Architecture", stub["text"])
+            self.assertNotIn("[IMAGE STUB | ID:", stub["text"])
+            self.assertIn("Figure 1: Architecture", stub["text"])
 
 
 class RawTableRoundTripTest(unittest.TestCase):

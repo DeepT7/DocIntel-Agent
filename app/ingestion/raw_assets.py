@@ -22,6 +22,7 @@ stubs and vector payloads are produced by ``app.ingestion.chunking``.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from app.core.config import ASSETS_DIR
@@ -29,6 +30,9 @@ from app.ingestion.identity import file_id_for
 
 TABLES_DIRNAME = "tables"
 IMAGES_DIRNAME = "images"
+
+# ``<file_id>_<section>_p<n>`` — the chunking image id; ``n`` indexes kept assets.
+_IMAGE_CHUNK_ID_RE = re.compile(r"[0-9a-f]{32}_[A-Za-z0-9.\-]+_p(\d+)")
 
 
 def tables_dir(out_dir: Path | None = None) -> Path:
@@ -130,10 +134,15 @@ def read_raw_image(
     except (json.JSONDecodeError, OSError):
         return None
     assets = data.get("assets") or []
-    for asset in assets:
+    # Chunk ids are ``<file>_<section>_p<n>``; the manifest names assets by file
+    # name, so ``n`` maps to the kept-asset index.
+    ordinal = _IMAGE_CHUNK_ID_RE.fullmatch(str(image_id))
+    for index, asset in enumerate(assets):
         if name and asset.get("file_name") == name:
             record = asset
         elif asset.get("asset_id") == image_id:
+            record = asset
+        elif ordinal and int(ordinal.group(1)) == index:
             record = asset
         else:
             continue

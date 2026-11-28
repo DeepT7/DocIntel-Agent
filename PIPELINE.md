@@ -8,7 +8,7 @@ description of the pipeline, not a usage guide (setup and commands live in
 - Ingestion / indexing: `app/ingestion/folder.py`, `app/ingestion/extract.py`, `app/ingestion/assets.py`, `app/ingestion/chunking.py`, `app/ingestion/raw_assets.py`
 - Retrieval: `app/retrieval/retrieve.py`, `app/retrieval/embeddings.py`, `app/retrieval/embedding_cache_store.py`, `app/retrieval/store.py`
 - Reasoning: `app/reasoning/rag_graph.py`, `app/reasoning/answer.py`, `app/core/prompts.py`
-- Tools: `app/tools/base.py`, `app/tools/registry.py`, `app/tools/builtin/table_tools.py`, `app/tools/builtin/image_tools.py`
+- Tools: `app/tools/base.py`, `app/tools/registry.py`, `app/tools/builtin/table_tools.py`, `app/tools/builtin/image_tools.py`, `app/tools/builtin/section_tools.py`
 - Evaluation: `app/evaluation/run_eval.py`, `app/evaluation/answer_eval.py`
 
 ---
@@ -41,7 +41,7 @@ flowchart TD
     subgraph ONLINE["ONLINE — answer a question"]
         Q1["7 · Retrieve<br/>hybrid dense + BM25 (RRF)<br/>+ table_number filter"]
         Q2["8 · Score gate<br/>drop chunks below threshold<br/>(locked chunks always pass)"]
-        Q5["9 · Answer<br/>hydrate table stubs -> prompt<br/>tools: read_raw_table, web_search"]
+        Q5["9 · Answer<br/>hydrate table stubs -> prompt<br/>tools: read_raw_table, read_section, web_search"]
 
         Q1 --> Q2 --> Q5
         Q5 -. "read_raw_table(asset_id)" .-> S4B
@@ -488,8 +488,8 @@ flowchart LR
 | --- | --- |
 | `classify` | Route the turn to `chat`, `workspace`, `followup` or `question`. |
 | `condense` | If there is `chat_history`, rewrite the follow-up into a standalone query; otherwise pass it through unchanged (no LLM call). |
-| `retrieve` | `vector_search` (hybrid RRF) at `DEFAULT_TOP_K = 5`. Explicit "Table N"/"Bảng N" references are detected first and their stubs locked in via `table_chunks` (payload filter). At the end, a deterministic gate drops vector chunks whose `semantic_score` is below `SCORE_THRESHOLD` (0.2); section-locked and "Table N" chunks always pass. |
-| `answer` | Section-expand, **hydrate table/image stubs**, run the bounded tool loop (`read_raw_table`, plus `web_search` when `allow_external`), then generate. |
+| `retrieve` | `vector_search` (hybrid RRF) at `DEFAULT_TOP_K = 5`. Explicit "Table N"/"Bảng N" references are detected first and their stubs locked in via `table_chunks` (payload filter). At the end, a deterministic gate drops vector chunks whose `semantic_score` is below `SCORE_THRESHOLD` (0.2); metadata-locked "Table N" chunks always pass. |
+| `answer` | Section-expand, **hydrate table/image stubs**, run the bounded tool loop (`read_raw_table`, `list_sections`, `read_section`, `list_images`, `inspect_image`, plus `web_search` when `allow_external`), then generate. |
 
 **Table/image hydration (answer building)** — `_sources_for_answer()` in
 `rag_graph.py` runs, in order:
@@ -501,7 +501,10 @@ flowchart LR
    the stub text. Large tables are truncated to `TABLE_MAX_ROWS` (40) / `TABLE_MAX_CHARS`
    (6000) with a pointer to the id.
 3. `hydrate_image_stubs()` (`app/tools/builtin/image_tools.py`) — annotate each `image_stub` with its
-   stored file path and metadata (size, page, caption); pixels are not inlined.
+   stored file path and metadata (size, page, caption); pixels are not inlined. Only
+   images retrieval returned reach the context (their stubs already carry a real
+   `asset_id`). Figures not retrieved are **not** listed up front; the model calls
+   `list_images` to discover them on demand, so a text-only turn pays no image cost.
 4. `_fetch_requested_tables()` — a **bounded tool pass**: only when the turn involves
    tables, a utility model is shown the Document Card table manifest
    (`available_tables`) and the current context, and may request up to
@@ -510,9 +513,40 @@ flowchart LR
    `table_stub` chunk. This covers unretrieved tables and rows truncated inline.
 
 `read_raw_table` is exposed as the tool schema `READ_RAW_TABLE_TOOL` (`table_id: str`)
-and mirrored by the manifest prompt; `view_image` (`image_id`/`image_path`) closes the
-same loop for images. The simple `answer_question()` path in `answer.py` also runs both
-hydration steps, so non-graph callers see raw rows too.
+and mirrored by the manifest prompt. Images have two tools: `list_images` (no args;
+lists each figure's id + clipped caption from the Document Cards, metadata only, capped
+at `IMAGE_MAX_ENTRIES` = 12) lets the model discover figures the context did not show,
+and `inspect_image` (`asset_id`, optional `question`) reads one: it loads the stored PNG
+by validated id, sends it to a light vision model (`settings.images.vision_models`,
+default `google/gemini-2.5-flash` then `qwen/qwen2.5-vl-72b-instruct` via OpenRouter)
+and returns its reading as text, so the answer model can stay text-only. The simple
+`answer_question()` path in `answering.py` also runs both hydration steps, so non-graph
+callers see raw rows too.
+
+Sections are read on demand, not locked up front. `list_sections` (`doc` optional;
+indented outline with ids/numbers/titles from the Document Card) lets the model find
+an id, and `read_section` (`section` = id, number in any language, or title; `doc`
+optional) reads that section including its subsections and table chunks. Matching is
+pure Python (`app/tools/builtin/section_match.match_section`): exact id → exact number
+(only when the number exists in this outline) → exact title → unique title substring;
+anything ambiguous or unknown returns an error with candidates instead of guessing.
+Above `SECTION_READ_MAX_CHARS` (12000) the tool returns the section intro plus its
+child sections with sizes (`mode: outline`) so the model narrows down. A leaf section
+that is still too long returns one bounded window (`mode: truncated`) plus
+`next_offset`; calling `read_section` again with that `offset` reads the next window,
+so a long leaf is fully readable instead of ending in a dead cut. Section-map entries
+carry `breadcrumb` (ancestor titles) and `has_number`: unnumbered headings are marked
+so the model refers to them by id, and same-numbered sections are told apart by their
+breadcrumb. `build_section_tree` also carries a parent's number down to an unnumbered
+child (`2.1` under `2`), so a subsection that prints no number still has a stable
+reference. Each source line in the answer context shows a `Section id` and, when the chunk
+carries one, a `Section number`, so a fragment that already identifies the right
+section can be read directly in one tool round. When small-to-big expansion had to
+stop before the whole section (per-section cap or the shared chunk budget), the last
+chunk of that section ends with a `[Section ... partially shown: N of M chunks]`
+note, which is the model's only deterministic signal that the text is incomplete.
+This replaced the old hidden utility-LLM section resolver that ran inside
+`retrieve_node`.
 
 Supporting processing:
 

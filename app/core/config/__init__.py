@@ -41,6 +41,7 @@ INDEX_VERSION = settings.ingestion.index_version
 UPSERT_BATCH_SIZE = settings.ingestion.upsert_batch_size
 CACHE_PRUNE_RATIO = settings.ingestion.cache_prune_ratio
 CACHE_PRUNE_MIN_EXTRA = settings.ingestion.cache_prune_min_extra
+SCOPE_TTL_DAYS = settings.ingestion.scope_ttl_days
 ASSET_MIN_BYTES = settings.ingestion.asset_min_bytes
 ASSET_MIN_WIDTH = settings.ingestion.asset_min_width
 ASSET_MIN_HEIGHT = settings.ingestion.asset_min_height
@@ -102,6 +103,7 @@ REFERENCE_DENSITY_THRESHOLD = settings.retrieval.reference_density_threshold
 DEFAULT_MODEL = settings.models.default_model
 OPENROUTER_GENERATION_MODELS = settings.models.openrouter_generation_models
 OPENROUTER_UTILITY_MODELS = settings.models.openrouter_utility_models
+OPENROUTER_VISION_MODELS = settings.images.vision_models
 OPENROUTER_CONTEXT_WINDOWS = settings.models.context_windows
 DEFAULT_CONTEXT_WINDOW = settings.models.default_context_window
 GENERATION_MAX_RETRIES = settings.generation.max_retries
@@ -115,17 +117,12 @@ HISTORY_MAX_MESSAGES_ROUTE = settings.history.max_messages_route
 HISTORY_MAX_MESSAGES_CLASSIFY = settings.history.max_messages_classify
 
 # Reasoning graph
-MAX_SECTION_DOCS = settings.graph.max_section_docs
 MAX_SECTION_CHUNKS = settings.graph.max_section_chunks
-SECTION_CAP_FLOOR = settings.graph.section_cap_floor
-SECTION_PER_DOC_FLOOR = settings.graph.section_per_doc_floor
 SECTION_EXPAND_PER_SECTION = settings.graph.section_expand_per_section
 SECTION_EXPAND_MAX_CHUNKS = settings.graph.section_expand_max_chunks
+SECTION_READ_MAX_CHARS = settings.graph.section_read_max_chars
 SCORE_THRESHOLD = settings.graph.score_threshold
 ROUTE_MAX_QUERIES = settings.graph.route_max_queries
-SECTION_IDS_MAX = settings.graph.section_ids_max
-SECTION_QUERY_MIN_TITLE_CHARS = settings.graph.section_query_min_title_chars
-SECTION_QUERY_MIN_TITLE_WORDS = settings.graph.section_query_min_title_words
 TABLE_MAX_ROWS = settings.graph.table_max_rows
 TABLE_MAX_CHARS = settings.graph.table_max_chars
 TABLE_TOOL_MAX_TABLES = settings.graph.table_tool_max_tables
@@ -133,6 +130,7 @@ TABLE_TOOL_CONTEXT_CHARS = settings.graph.table_tool_context_chars
 TOOL_LOOP_MAX_ROUNDS = settings.graph.tool_loop_max_rounds
 TOOL_RESULT_MAX_CHARS = settings.graph.tool_result_max_chars
 INSIGHT_TOOL_MAX_CHARS = settings.graph.insight_tool_max_chars
+IMAGE_MAX_ENTRIES = settings.graph.image_max_entries
 
 # Capabilities
 CARD_SINGLE_PASS_CHARS = settings.cards.single_pass_chars

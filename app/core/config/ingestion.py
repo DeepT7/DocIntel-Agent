@@ -20,12 +20,15 @@ class IngestionSettings(ConfigGroup):
     )
 
     # Version bump forces a full re-index when extraction/chunking changes.
-    index_version: str = "15"
+    index_version: str = "17"
     upsert_batch_size: int = 100
 
     # Auto-prune the embedding cache only when it has grown well past the index.
     cache_prune_ratio: float = 1.5
     cache_prune_min_extra: int = 200
+
+    # Drop an unused folder's index after this many days (0 disables the TTL).
+    scope_ttl_days: float = 0
 
     # Smart asset extraction (visual assets). Candidates smaller than these
     # thresholds, extremely thin, near-blank, or repeated template images are
@@ -50,7 +53,7 @@ class IngestionSettings(ConfigGroup):
     # Section outline depth used in contextual chunk headers.
     breadcrumb_max_depth: int = 3
     # Bumped when the canonical tree shape/metadata changes.
-    outline_version: int = 3
+    outline_version: int = 5
 
     # File watcher + incremental indexer.
     watch_enabled: bool = True

@@ -30,12 +30,17 @@ def ask(
     top_k: int | None = None,
     intent: str | None = None,
     queries: list[str] | None = None,
+    emit=None,
 ) -> dict:
     """Answer ``query`` from documents under ``scope``, keeping turn history.
 
     Pass ``doc_paths`` (file paths relative to the scope) to ask about one or
     several documents only — this is how the UI answers "in *this* PDF, ..." and
     supports cross-paper questions ("compare A and B").
+
+    ``emit`` (optional) is an ``emit(event, data)`` callback used by the SSE
+    endpoint; it receives ``{"type": "status", "message": ...}`` progress events
+    while the tool loop runs. Plain callers omit it and get no I/O.
     """
     query = (query or "").strip()
     if not query:
@@ -49,6 +54,8 @@ def ask(
 
     root = normalize_root(scope)
     paths = [p for p in dict.fromkeys(doc_paths or []) if p] or None
+    if emit is not None:
+        emit("status", {"message": "Searching the documents for relevant context…"})
     result = run_rag(
         query,
         chat_history=chat_history or [],
@@ -59,6 +66,7 @@ def ask(
         thinking=thinking,
         intent=intent,
         queries=queries,
+        emit=emit,
     )
     return {
         "query": query,
@@ -72,8 +80,6 @@ def ask(
         # ``web_search`` tool: kept apart from ``sources`` because they have no
         # path, section or score — they are shown as links in the UI only.
         "external_sources": result.get("external_sources", []),
-        "section_locks": result.get("section_locks", {}),
-        "section_locked_chunk_ids": result.get("section_locked_chunk_ids", []),
     }
 
 
@@ -84,6 +90,7 @@ def answer_without_context(
     notes: list[str] | None = None,
     files: list[str] | None = None,
     thinking: bool = False,
+    emit=None,
 ) -> dict:
     """Answer in "No-Context / Notes Only" mode (every source switched off).
 
@@ -113,6 +120,8 @@ def answer_without_context(
     )
     file_list = [str(path) for path in (files or []) if path]
     files_text = "\n".join(f"- {Path(path).name}" for path in file_list)
+    if emit is not None:
+        emit("status", {"message": "Writing the answer…"})
     answer = _generate(
         build_no_context_prompt(
             query,

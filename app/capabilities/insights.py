@@ -58,6 +58,19 @@ def _save_cache(root: str, rel_path: str, record: dict) -> None:
     path.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+def remove_insight(scope: str, rel_path: str) -> bool:
+    """Drop the cached insight of one document (no-op when never computed).
+
+    Called when a file is removed from a folder so the cache does not keep
+    summaries for documents that no longer exist.
+    """
+    path = _cache_path(normalize_root(scope), rel_path)
+    if not path.exists():
+        return False
+    path.unlink(missing_ok=True)
+    return True
+
+
 def _file_chunks(root: str, rel_path: str) -> list[dict]:
     """All indexed chunks of one file, in document order."""
     qfilter = models.Filter(

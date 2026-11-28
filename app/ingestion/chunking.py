@@ -193,34 +193,24 @@ def _attach_table_captions(blocks: list[dict]) -> list[dict]:
 
 
 def _table_stub_text(
-    table_id: str,
     caption: str,
     headers: list[str],
     row_keys: list[str],
-    row_count: int,
 ) -> str:
+    """Embedded stub text: caption + columns + row entities (no id/row count)."""
     return "\n".join(
         [
-            f"[TABLE STUB | ID: {table_id}]",
             f"Caption: {caption}",
             f"Columns: {', '.join(headers)}",
             f"Row Entities: {', '.join(row_keys)}",
-            f"Total Rows: {row_count}",
         ]
     )
 
 
-def _image_stub_text(
-    image_id: str,
-    image_path: str,
-    caption: str,
-) -> str:
-    lines = [
-        f"[IMAGE STUB | ID: {image_id} | Path: {image_path}]",
-    ]
-    if caption:
-        lines.append(f"Caption: {caption}")
-    return "\n".join(lines)
+def _image_stub_text(caption: str) -> str:
+    """Embedded stub text: caption only; id/path live in the payload."""
+    caption = (caption or "").strip()
+    return f"[Image: {caption}]" if caption else "[Image: figure]"
 
 
 def _chunk_record(
@@ -278,7 +268,11 @@ def _chunk_record(
 
 
 def _section_for_heading(stack: list[dict], block: dict, used_ids: set[str], top_count: int) -> tuple[dict, int]:
-    """Build the tree node for a heading block and return (node, top_count)."""
+    """Build the tree node for a heading block and return (node, top_count).
+
+    The id is purely positional (``x1``, ``x1.x2``); the printed number is kept
+    separately because it is not unique in real documents.
+    """
     raw_heading = block["text"]
     clean = clean_heading(raw_heading) or raw_heading
     number, _ = split_section_number(clean)
@@ -289,25 +283,14 @@ def _section_for_heading(stack: list[dict], block: dict, used_ids: set[str], top
 
     if parent:
         depth = parent["depth"] + 1
-        parent_number = parent.get("number") or ""
-        consistent = bool(
-            number
-            and parent_number
-            and (number == parent_number or number.startswith(parent_number + "."))
-        )
-        if consistent:
-            section_id = f"s{number}"
-        else:
-            parent["x_count"] = parent.get("x_count", 0) + 1
-            section_id = f"{parent['id']}.x{parent['x_count']}"
+        parent["x_count"] = parent.get("x_count", 0) + 1
+        section_id = f"{parent['id']}.x{parent['x_count']}"
     else:
         depth = 1
-        if number:
-            section_id = f"s{number}"
-        else:
-            top_count += 1
-            section_id = f"x{top_count}"
+        top_count += 1
+        section_id = f"x{top_count}"
 
+    # Guard against a repeated top-level counter; siblings are counted per parent.
     base_id = section_id
     suffix = 2
     while section_id in used_ids:
@@ -420,15 +403,12 @@ def build_chunks_for_file(root: Path, path: Path, assets_dir: Path | None = None
             table_id = table_id_for(file_id, section["id"], table_index)
             breadcrumb = breadcrumb_of(section)
             if rows:
-                part = _table_stub_text(
-                    table_id, caption, headers, row_keys, row_count
-                )
+                part = _table_stub_text(caption, headers, row_keys)
             else:
                 content = block.get("content") or ""
                 part = "\n\n".join(
                     p
                     for p in [
-                        f"[TABLE STUB | ID: {table_id}]",
                         f"Caption: {caption}",
                         content,
                     ]
@@ -493,7 +473,7 @@ def build_chunks_for_file(root: Path, path: Path, assets_dir: Path | None = None
         caption = image.get("caption") or ""
         image_id = image_id_for(file_id, "s0", pic_index)
         seq += 1
-        part = _image_stub_text(image_id, image_path, caption)
+        part = _image_stub_text(caption)
         extra = {
             "asset_id": image_id,
             "asset_path": image_path,

@@ -205,7 +205,8 @@ function sourcesHtml(sources, externalSources = []) {
     blocks.push(`<div class="muted" style="margin:6px 0 4px">Web sources</div>${web}`);
   }
   if (!blocks.length) return '';
-  return `<div class="sources">${blocks.join('')}</div>`;
+  const count = (sources || []).length + (externalSources || []).length;
+  return `<details class="sources"><summary>Sources (${count})</summary><div class="sources-body">${blocks.join('')}</div></details>`;
 }
 
 /* -------------------------------------------------------------------- chat */
@@ -260,6 +261,55 @@ function autoGrow(el) {
   el.style.height = Math.min(el.scrollHeight, 200) + 'px';
 }
 
+/**
+ * POST and read a Server-Sent Events response.
+ * EventSource cannot send a JSON body, so the stream is parsed by hand. One
+ * frame = optional `event:` line(s) plus `data:` lines; comments (": ...")
+ * are heartbeats and are skipped.
+ */
+async function streamAsk(body, onEvent) {
+  const res = await fetch('/api/ask/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const raw = await res.text();
+    let data = null;
+    try { data = raw ? JSON.parse(raw) : null; } catch { data = raw; }
+    throw new Error((data && data.detail) || res.statusText);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  const flush = (block) => {
+    let event = 'message';
+    const data = [];
+    for (const line of block.split('\n')) {
+      if (!line || line.startsWith(':')) continue;
+      if (line.startsWith('event:')) event = line.slice(6).trim();
+      else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
+    }
+    if (!data.length) return;
+    let payload = {};
+    try { payload = JSON.parse(data.join('\n')); } catch { payload = {}; }
+    onEvent(event, payload);
+  };
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let idx;
+    while ((idx = buf.indexOf('\n\n')) >= 0) {
+      const block = buf.slice(0, idx);
+      buf = buf.slice(idx + 2);
+      flush(block);
+    }
+  }
+  buf += decoder.decode();
+  if (buf.trim()) flush(buf);
+}
+
 async function send(btn) {
   const input = $('aq');
   const query = input.value.trim();
@@ -268,7 +318,8 @@ async function send(btn) {
   input.value = '';
   autoGrow(input);
 
-  const thinking = addBot('Thinking…', true);
+  const thinking = addBot('Processing…', true);
+  const statusEl = thinking.querySelector('.content');
   if (btn) { btn.classList.add('loading'); btn.disabled = true; }
   try {
     await ensureConversation();
@@ -282,11 +333,27 @@ async function send(btn) {
       allow_external: allowExternal,
       thinking: thinkingMode,
     };
-    const r = await api('/api/ask', { method: 'POST', body });
+    let result = null;
+    let streamError = null;
+    await streamAsk(body, (event, data) => {
+      if (event === 'status' && data.message) {
+        statusEl.textContent = data.message;
+        scrollDown();
+      } else if (event === 'done') {
+        result = data;
+      } else if (event === 'error') {
+        streamError = data.message || 'request failed';
+      }
+    });
     thinking.remove();
-    addBot(r.answer || '(no answer)', false, r.sources || [], r.external_sources || []);
-    if (r.working_set) renderWorkingSet(r.working_set);
-    status('Answer ready');
+    if (result) {
+      addBot(result.answer || '(no answer)', false, result.sources || [], result.external_sources || []);
+      if (result.working_set) renderWorkingSet(result.working_set);
+      status('Answer ready');
+    } else {
+      addBot('Error: ' + (streamError || 'stream ended before the answer'), false, []);
+      status(streamError || 'request failed', true);
+    }
   } catch (e) {
     thinking.remove();
     addBot('Error: ' + (e.message || 'request failed'), false, []);
@@ -374,6 +441,32 @@ function renderSources() {
   updateSourceHint();
 }
 
+function renderFailures(failures) {
+  const el = $('failures');
+  if (!el) return;
+  const list = failures || [];
+  if (!list.length) { el.innerHTML = ''; return; }
+  el.innerHTML =
+    '<div class="failures-head">' + list.length +
+    (list.length === 1 ? ' file could not be indexed' : ' files could not be indexed') +
+    '</div>' +
+    list.map((f) =>
+      '<div class="fail-item">' +
+        '<span class="fail-name" title="' + escapeHtml(f.rel_path) + '">' +
+          escapeHtml(baseName(f.rel_path)) + '</span>' +
+        '<span class="fail-msg">' + escapeHtml(f.error || 'unknown error') + '</span>' +
+      '</div>'
+    ).join('');
+}
+
+async function loadFailures() {
+  try {
+    renderFailures(await api('/api/index/failures'));
+  } catch {
+    renderFailures([]);
+  }
+}
+
 function updateSourceHint() {
   const total = allSources.length;
   const active = total - excludedSet.size;
@@ -396,6 +489,7 @@ async function loadSources() {
   // Drop stale selections that no longer exist in the folder.
   excludedSet = new Set([...excludedSet].filter((p) => allSources.includes(p)));
   renderSources();
+  await loadFailures();
 }
 
 async function saveSelection() {
@@ -461,6 +555,99 @@ async function syncIndex(btn) {
   });
 }
 
+/* --------------------------------------------------------------- settings */
+function formatRelative(ts) {
+  if (!ts) return 'never used';
+  const days = Math.floor((Date.now() / 1000 - ts) / 86400);
+  if (days <= 0) return 'used today';
+  if (days === 1) return 'used yesterday';
+  if (days < 30) return `used ${days} days ago`;
+  return `used ${Math.floor(days / 30)} months ago`;
+}
+
+function renderFolders(folders) {
+  const box = $('folderList');
+  if (!folders || !folders.length) {
+    box.textContent = 'No indexed folders.';
+    return;
+  }
+  box.innerHTML = '';
+  for (const f of folders) {
+    const row = document.createElement('div');
+    row.className = 'folder-row';
+    const name = document.createElement('div');
+    name.className = 'folder-name';
+    name.textContent = f.scope;
+    const meta = document.createElement('div');
+    meta.className = 'folder-meta';
+    meta.textContent = `${f.files} files · ${formatRelative(f.last_used)}`;
+    const btn = document.createElement('button');
+    btn.className = 'ghost danger small';
+    btn.textContent = 'Clean';
+    btn.dataset.scope = f.scope;
+    row.append(name, meta, btn);
+    box.appendChild(row);
+  }
+}
+
+function syncAutoCleanHint(days) {
+  const hint = $('autoCleanHint');
+  hint.textContent = days > 0
+    ? `Folders not opened for ${days} days are cleaned automatically when the app starts.`
+    : 'Indexes are kept until you clean them here.';
+}
+
+async function loadSettings() {
+  const s = await api('/api/settings');
+  const days = s.auto_clean_days || 0;
+  const select = $('autoCleanDays');
+  if (![...select.options].some((o) => Number(o.value) === days)) {
+    const opt = document.createElement('option');
+    opt.value = String(s.ttl_days || days);
+    opt.textContent = `${s.ttl_days || days} days`;
+    select.appendChild(opt);
+  }
+  select.value = String(days);
+  syncAutoCleanHint(days);
+  renderFolders(s.folders);
+}
+
+async function openSettings() {
+  $('settingsModal').hidden = false;
+  try { await loadSettings(); } catch (e) { status(e.message, true); }
+}
+
+function closeSettings() {
+  $('settingsModal').hidden = true;
+}
+
+async function setAutoClean(days) {
+  try {
+    await api('/api/settings', { method: 'POST', body: { auto_clean_days: Number(days) } });
+    syncAutoCleanHint(Number(days));
+  } catch (e) { status(e.message, true); }
+}
+
+async function cleanScope(scope, btn) {
+  if (!confirm(`Remove the search index for this folder?\n\n${scope}\n\nThe files on disk are not touched.`)) return;
+  return run(btn, 'Index cleaned', async () => {
+    await api('/api/prune?scope=' + encodeURIComponent(scope), { method: 'POST' });
+    await loadSettings();
+    await loadSources();
+  });
+}
+
+async function cleanAll(btn) {
+  if (!confirm('Remove the search index for ALL indexed folders?\n\nThe files on disk are not touched.')) return;
+  return run(btn, 'All indexes cleaned', async () => {
+    const s = await api('/api/settings');
+    for (const f of s.folders) {
+      await api('/api/prune?scope=' + encodeURIComponent(f.scope), { method: 'POST' });
+    }
+    await loadSettings();
+    await loadSources();
+  });
+}
 async function waitForJob(jobId) {
   for (;;) {
     await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -482,8 +669,15 @@ async function pollIndexJob(jobId) {
       $('state').textContent = '';
       return;
     }
-    $('state').textContent = 'Index updated';
     await loadSources();
+    const failed = job.result && job.result.failed ? Object.keys(job.result.failed).length : 0;
+    if (failed) {
+      $('state').textContent = 'Index updated · ' + failed +
+        (failed === 1 ? ' file skipped' : ' files skipped') + ' (see Sources)';
+      status(failed + (failed === 1 ? ' file could not be indexed' : ' files could not be indexed'), true);
+    } else {
+      $('state').textContent = 'Index updated';
+    }
   } finally {
     pollingIndexJobs.delete(jobId);
   }
@@ -561,6 +755,17 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   btnSync.addEventListener('click', () => syncIndex(btnSync));
+  $('btnSettings').addEventListener('click', openSettings);
+  $('settingsModal').addEventListener('click', (e) => {
+    if (e.target.closest('[data-close]')) { closeSettings(); return; }
+    const btn = e.target.closest('button[data-scope]');
+    if (btn) cleanScope(btn.dataset.scope, btn);
+  });
+  $('autoCleanDays').addEventListener('change', (e) => setAutoClean(e.target.value));
+  $('btnCleanAll').addEventListener('click', (e) => cleanAll(e.currentTarget));
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !$('settingsModal').hidden) closeSettings();
+  });
   $('btnClear').addEventListener('click', (e) => run(e.currentTarget, 'New chat', async () => {
     const r = await api('/api/conversation/new', { method: 'POST', body: {} });
     storeConversation(r.conversation_id);

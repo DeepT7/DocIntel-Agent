@@ -24,8 +24,10 @@ from app.core.config import (
     OPENROUTER_BASE_URL,
     OPENROUTER_CONTEXT_WINDOWS,
     OPENROUTER_GENERATION_MODELS,
+    OPENROUTER_VISION_MODELS,
     RETRYABLE_STATUS_CODES,
 )
+from app.core.config import settings
 
 
 # Models that recently failed are skipped for a while, so every call does not
@@ -332,3 +334,110 @@ def _generate_with_tools(
         thinking=thinking,
         tool_choice=tool_choice,
     )
+
+
+def _vision_payload(
+    prompt: str, image_data_url: str, model: str, max_tokens: int
+) -> dict:
+    """OpenRouter chat payload carrying one image plus a text instruction."""
+    return {
+        "model": model,
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": image_data_url}},
+                ],
+            }
+        ],
+        "max_tokens": max_tokens,
+        "provider": {"allow_fallbacks": True},
+        "reasoning": {"enabled": False},
+    }
+
+
+def _image_content_text(body: dict) -> str:
+    """Flatten a vision choice's ``content`` (string or parts list) to text."""
+    choice = (body.get("choices") or [{}])[0]
+    content = (choice.get("message") or {}).get("content")
+    if isinstance(content, list):
+        return "\n".join(
+            str(part.get("text") or "")
+            for part in content
+            if isinstance(part, dict) and part.get("type") == "text"
+        ).strip()
+    return str(content or "").strip()
+
+
+def _describe_image(
+    image_data_url: str,
+    prompt: str,
+    *,
+    models: list[str] | None = None,
+    max_tokens: int | None = None,
+) -> str:
+    """Read one image with a vision model; same cooldown/backoff as generation.
+
+    Raises ``RuntimeError`` when every model fails.
+    """
+    api_key = os.getenv("OPENROUTER_API_KEY")
+    if not api_key:
+        raise RuntimeError("Set OPENROUTER_API_KEY to use the OpenRouter provider.")
+    chain = _ready_models(models or OPENROUTER_VISION_MODELS)
+    if not chain:
+        raise RuntimeError("No vision models configured (settings.images.vision_models).")
+    budget = int(
+        max_tokens if max_tokens is not None else settings.images.vision_max_tokens
+    )
+    url = f"{settings.images.vision_base_url}/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    timeout = settings.images.vision_timeout
+
+    last_error = "no models configured"
+    for model in chain:
+        payload = _vision_payload(prompt, image_data_url, model, budget)
+        for attempt in range(GENERATION_MAX_RETRIES):
+            response = requests.post(url, headers=headers, json=payload, timeout=timeout)
+
+            if response.status_code in RETRYABLE_STATUS_CODES:
+                last_error = f"{model}: HTTP {response.status_code}"
+                if attempt == GENERATION_MAX_RETRIES - 1:
+                    _cooldown(model)
+                    break
+                retry_after = response.headers.get("Retry-After")
+                delay = (
+                    float(retry_after)
+                    if retry_after
+                    else GENERATION_BACKOFF_BASE * (2**attempt)
+                )
+                time.sleep(delay)
+                continue
+
+            if response.status_code >= 400:
+                # Rejected images: try the next vision model.
+                last_error = f"{model}: HTTP {response.status_code}"
+                break
+
+            try:
+                body = response.json()
+            except ValueError as error:
+                last_error = f"{model}: invalid JSON response ({error})"
+                break
+
+            text = _image_content_text(body)
+            if text:
+                print(f"describe_image: used model {body.get('model', model)}")
+                return text
+
+            last_error = f"{model}: empty content"
+            if attempt < GENERATION_MAX_RETRIES - 1:
+                time.sleep(GENERATION_EMPTY_RETRY_DELAY)
+                continue
+            _cooldown(model)
+            break
+
+    raise RuntimeError(f"describe_image(openrouter) failed for all models: {last_error}")

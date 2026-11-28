@@ -3,7 +3,6 @@
 import json
 from pathlib import Path
 
-from app.capabilities.workspace import list_files
 from app.core.config import (
     INDEX_DIR,
     MAX_TOKENS,
@@ -16,10 +15,12 @@ from app.core.config import (
 )
 from app.core.models import RAGState
 from app.core.prompts import build_answer_system, build_answer_user
+from app.core.scope import list_files
 from app.core.tracing import observe, update_current_span
 from app.reasoning.answering import generate_answer
 from app.reasoning.formatting import format_context
 from app.reasoning.generation import _generate_with_tools
+from app.reasoning.streaming import emit_status
 from app.retrieval.retrieve import section_chunks
 from app.tools import ToolContext
 from app.tools.builtin.image_tools import hydrate_image_stubs
@@ -35,6 +36,14 @@ from app.tools.builtin.table_tools import (
 from app.tools.registry import execute_tool, get_openai_tools
 
 
+def _truncation_note(section_id: str, shown: int, total: int) -> str:
+    """Marker that a section is only partly in the context."""
+    return (
+        f"[Section {section_id} partially shown: {shown} of {total} chunks. "
+        f"Call read_section for this section to see the rest.]"
+    )
+
+
 def _expand_to_sections(
     chunks: list[dict],
     scope: str | None,
@@ -43,9 +52,8 @@ def _expand_to_sections(
 ) -> list[dict]:
     """Small-to-big: widen each retrieved chunk to its whole section.
 
-    A section is often split across several chunks; the fact the user asked for
-    can sit in a sibling chunk that scored slightly lower. Adding those siblings
-    to the context lets the answer use the full section instead of a fragment.
+    A clipped section carries a ``_truncation_note`` on its last chunk so the
+    model knows it is incomplete.
     """
     expanded: list[dict] = []
     seen: set[str] = set()
@@ -63,14 +71,19 @@ def _expand_to_sections(
         section_id = chunk.get("section_id")
         if not path or not section_id:
             continue
-        added = 0
-        for sibling in section_chunks(
+        # One extra window tells us whether the section continues past the cap.
+        siblings = section_chunks(
             scope,
             path,
             [section_id],
-            limit=per_section + 1,
+            limit=per_section + 2,
             include_descendants=False,
-        ):
+        )
+        # ``siblings`` includes the retrieved chunk itself; count only the new
+        # ones so the completeness check compares like with like.
+        fresh = [s for s in siblings if s.get("chunk_id") not in seen]
+        added = 0
+        for sibling in fresh:
             sid = sibling.get("chunk_id")
             if not sid or sid in seen:
                 continue
@@ -79,6 +92,16 @@ def _expand_to_sections(
             added += 1
             if added >= per_section or len(expanded) >= max_chunks:
                 break
+
+        clipped = added < len(fresh) or len(expanded) >= max_chunks
+        if clipped and section_id:
+            shown = 1 + added
+            total = shown + (len(fresh) - added)
+            target = expanded[-1]
+            note = _truncation_note(section_id, shown, total)
+            base = str(target.get("text") or "").strip()
+            target["text"] = f"{base}\n\n{note}" if base else note
+            target["section_truncated"] = True
 
     return expanded[:max_chunks]
 
@@ -222,7 +245,13 @@ def _proactive_web_fallback(query: str) -> tuple[list[dict], list[dict]]:
 
 
 def _sources_for_answer(state: RAGState) -> list[dict]:
-    """Retrieved chunks -> section-expanded -> table-hydrated -> tool-expanded."""
+    """Retrieved chunks -> section-expanded -> table/image-hydrated -> tool-expanded.
+
+    Only images retrieval actually returned (source A) reach the context: their
+    stubs already carry a real ``asset_id`` and caption. Images that were not
+    retrieved are not listed here; the answer model can call ``list_images`` to
+    discover them on demand (no per-turn prompt cost), then ``inspect_image``.
+    """
     query = state.get("standalone_query") or state["query"]
     chunks = state.get("retrieved_chunks", [])
     sources = _expand_to_sections(chunks, state.get("scope"))
@@ -233,19 +262,17 @@ def _sources_for_answer(state: RAGState) -> list[dict]:
 
 def _tool_context(state: RAGState) -> ToolContext:
     """Build the hidden server-side context for tool calls in this turn."""
-    return ToolContext(index_dir=Path(INDEX_DIR), scope_dir=state.get("scope"))
+    return ToolContext(
+        index_dir=Path(INDEX_DIR),
+        scope_dir=state.get("scope"),
+        extra={"doc_paths": list(state.get("doc_paths") or [])},
+    )
 
 
-def _answer_tools(state: RAGState, *, web_search_used: bool = False) -> list[dict]:
-    """Advertised tools for this turn; drop ``web_search`` when redundant.
-
-    ``web_search`` is hidden when external search is off, or when the answer
-    node already ran it as a fallback — advertising it again only invites a
-    duplicate call. The returned list is the single source of truth for both the
-    provider ``tools`` payload and the prompt catalogue.
-    """
+def _answer_tools(state: RAGState) -> list[dict]:
+    """Advertised tools for this turn; drop ``web_search`` when external is off."""
     tools = get_openai_tools()
-    if web_search_used or not state.get("allow_external", False):
+    if not state.get("allow_external", False):
         tools = [
             tool for tool in tools
             if (tool.get("function") or {}).get("name") != "web_search"
@@ -260,6 +287,49 @@ def _append_tool_result(context: str, tool_name: str, result: str) -> str:
     """Append a bounded tool result to the answer context."""
     block = f"[Tool result: {tool_name}]\n{result[:TOOL_RESULT_MAX_CHARS]}"
     return f"{context}\n\n{block}" if context else block
+
+
+def _tool_call_args(raw_args: str) -> dict:
+    """Best-effort argument parse for the progress line (never raises)."""
+    try:
+        parsed = json.loads(raw_args or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _describe_tool_call(name: str, raw_args: str) -> str:
+    """One user-facing Vietnamese progress line for a tool the model called.
+
+    Prose only: it names the object being read (a table caption, a document, a
+    section) so the wait feels explained, without leaking chunk ids or paths.
+    """
+    args = _tool_call_args(raw_args)
+    if name == "read_raw_table":
+        table = str(args.get("asset_id") or "").strip()
+        return (
+            f"Reading table {table}…" if table else "Reading table…"
+        )
+    if name == "get_document_insight":
+        path = str(args.get("path") or "").strip()
+        if path:
+            return f"Summarizing insight for document {Path(path).name}…"
+        return "Summarizing document insight…"
+    if name == "read_section":
+        section = str(args.get("section") or "").strip()
+        return (
+            f"Reading section {section}…" if section else "Reading section content…"
+        )
+    if name == "list_sections":
+        return "Listing document sections…"
+    if name == "web_search":
+        text = str(args.get("query") or "").strip()
+        return (
+            f'Searching the web for: "{text}"…' if text else "Searching the web…"
+        )
+    if name in ("inspect_image", "list_images", "view_image"):
+        return "Viewing images in the document…"
+    return "Running a lookup tool…"
 
 
 def _available_documents(state: RAGState) -> list[str]:
@@ -293,12 +363,14 @@ def answer_node(state: RAGState) -> dict:
     malformed arguments, fall back to plain text generation.
     """
     query = state.get("standalone_query") or state["query"]
+    emit_status("Preparing context from the documents…")
     sources = _sources_for_answer(state)
     external_sources: list[dict] = []
-    web_search_used = False
+    proactive_web_used = False
     if not state.get("retrieved_chunks") and state.get("allow_external", False):
+        emit_status("No local context found, searching the web…")
         web_sources, external_sources = _proactive_web_fallback(query)
-        web_search_used = True
+        proactive_web_used = True
         sources = [*sources, *web_sources]
     context = format_context(sources)
     available_documents = _available_documents(state)
@@ -308,7 +380,7 @@ def answer_node(state: RAGState) -> dict:
     tool_calls_used = 0
     fallback = ""
     if TOOL_LOOP_MAX_ROUNDS > 0:
-        tools = _answer_tools(state, web_search_used=web_search_used)
+        tools = _answer_tools(state)
         if tools:
             ctx = _tool_context(state)
             # Static rules in ``system`` (stable prefix across turns), data in
@@ -329,6 +401,7 @@ def answer_node(state: RAGState) -> dict:
                     break
                 calls = result.get("tool_calls") or []
                 if not calls:
+                    emit_status("Composing the answer…")
                     answer = str(result.get("content") or "").strip()
                     break
                 messages.append(
@@ -342,6 +415,7 @@ def answer_node(state: RAGState) -> dict:
                     fn = call.get("function") or {}
                     name = str(fn.get("name") or "")
                     raw_args = fn.get("arguments") or "{}"
+                    emit_status(_describe_tool_call(name, raw_args))
                     output = execute_tool(name, raw_args, ctx)
                     tool_calls_used += 1
                     if name == "web_search":
@@ -361,6 +435,7 @@ def answer_node(state: RAGState) -> dict:
                     )
             if not answer and not fallback:
                 # Rounds exhausted with pending tool calls: force a final answer.
+                emit_status("Composing the answer…")
                 final = _generate_with_tools(
                     messages,
                     tools,
@@ -376,6 +451,7 @@ def answer_node(state: RAGState) -> dict:
     if not answer:
         # Zero-tool path: no tools advertised, disabled, or the provider failed.
         # It carries the same manifest, so a fallback turn can still list files.
+        emit_status("Drafting the answer from the context…")
         answer = generate_answer(
             query,
             context,
@@ -388,7 +464,7 @@ def answer_node(state: RAGState) -> dict:
         answer_chars=len(answer),
         tool_calls=tool_calls_used,
         tool_fallback=fallback or None,
-        external_fallback=web_search_used,
+        external_fallback=proactive_web_used,
         available_documents=len(available_documents),
     )
 

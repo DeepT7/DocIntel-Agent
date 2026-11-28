@@ -86,6 +86,16 @@ class MetadataCacheTest(unittest.TestCase):
         diff = self.cache.diff(self.scope, snapshot(self.root), "v1")
         self.assertEqual(diff.modified, ["a.md"])
 
+    def test_failed_lists_error_rows_with_reason(self):
+        meta = snapshot(self.root)["a.md"]
+        self.cache.mark_error(self.scope, meta, "a.md", "PDF is password-protected", "v1")
+        rows = self.cache.failed(self.scope)
+        self.assertEqual([row["rel_path"] for row in rows], ["a.md"])
+        self.assertEqual(rows[0]["error"], "PDF is password-protected")
+
+        self.cache.mark_indexed(self.scope, meta, "hash-1", 1, "v1")
+        self.assertEqual(self.cache.failed(self.scope), [])
+
     def test_touch_refresh(self):
         meta = snapshot(self.root)["a.md"]
         self.cache.mark_indexed(self.scope, meta, "hash-1", 2, "v1")

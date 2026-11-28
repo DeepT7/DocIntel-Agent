@@ -80,6 +80,22 @@ class ToolSchemaTest(unittest.TestCase):
         names = [tool["function"]["name"] for tool in get_openai_tools()]
         self.assertNotIn("view_image", names)
 
+    def test_inspect_image_schema_is_advertised(self):
+        tools = get_openai_tools()
+        names = [tool["function"]["name"] for tool in tools]
+        self.assertIn("inspect_image", names)
+
+        spec = next(t for t in tools if t["function"]["name"] == "inspect_image")
+        function = spec["function"]
+        self.assertTrue(function["description"])
+        params = function["parameters"]
+        self.assertEqual(params["type"], "object")
+        self.assertIn("asset_id", params["properties"])
+        self.assertIn("asset_id", params["required"])
+        # ``question`` is optional focus, never required.
+        self.assertNotIn("question", params["required"])
+        json.loads(json.dumps(spec))
+
 
 class ExecuteToolTest(unittest.TestCase):
     def test_execute_tool_returns_table_rows(self):
@@ -112,7 +128,7 @@ class AnswerNodeToolLoopTest(unittest.TestCase):
 
         captured = {"contexts": []}
 
-        def fake_generate_answer(query, context, thinking=False):
+        def fake_generate_answer(query, context, thinking=False, available_documents=None):
             captured["contexts"].append(context)
             return "fallback answer"
 
@@ -200,6 +216,43 @@ class AnswerNodeToolLoopTest(unittest.TestCase):
         self.assertIn("| alpha | 1 |", captured["contexts"][0])
 
 
+    def test_loop_exhausted_forces_final_answer(self):
+        from app.core.config import TOOL_LOOP_MAX_ROUNDS
+
+        table_id = table_id_for(FILE_ID, "s1", 0)
+        raw = _raw_table(table_id, [["Item", "Cost"], ["alpha", "1"]])
+        endless_call = {
+            "ok": True,
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call_x",
+                    "type": "function",
+                    "function": {
+                        "name": "read_raw_table",
+                        "arguments": json.dumps({"asset_id": table_id}),
+                    },
+                }
+            ],
+        }
+        # Every round returns another tool call; the loop must stop at the cap
+        # and ask for a final answer with tool_choice="none".
+        responses = [endless_call] * TOOL_LOOP_MAX_ROUNDS + [
+            {"ok": True, "content": "forced answer", "tool_calls": []}
+        ]
+
+        with patch(
+            "app.tools.builtin.table_tools.read_raw_table", return_value=raw
+        ):
+            result, captured, mocked = self._run(responses, _table_chunk(table_id))
+
+        self.assertEqual(result["answer"], "forced answer")
+        self.assertEqual(mocked.call_count, TOOL_LOOP_MAX_ROUNDS + 1)
+        # The extra call is the forced one: it must forbid further tool calls.
+        self.assertEqual(mocked.call_args_list[-1].kwargs.get("tool_choice"), "none")
+        self.assertEqual(captured["contexts"], [])
+
+
 class AnswerNodeWebFallbackTest(unittest.TestCase):
     SEARCH_RESULT = {
         "ok": True,
@@ -220,7 +273,7 @@ class AnswerNodeWebFallbackTest(unittest.TestCase):
             {"ok": True, "content": "alpha costs 1 euro.", "tool_calls": []}
         ]
 
-        def fake_generate_answer(query, context, thinking=False):
+        def fake_generate_answer(query, context, thinking=False, available_documents=None):
             return "fallback answer"
 
         with patch(
@@ -252,9 +305,10 @@ class AnswerNodeWebFallbackTest(unittest.TestCase):
         )
         self.assertIn("Alpha costs 1 euro.", result["context"])
         self.assertEqual(result["answer"], "alpha costs 1 euro.")
-        # web_search must not be advertised again in the same turn.
+        # The proactive search seeds the context, but the model may still call
+        # web_search for a follow-up query in the same turn.
         advertised = [t["function"]["name"] for t in mocked.call_args_list[0].args[1]]
-        self.assertNotIn("web_search", advertised)
+        self.assertIn("web_search", advertised)
 
     def test_no_search_when_external_disabled(self):
         result, search, mocked = self._run(

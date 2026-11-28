@@ -36,10 +36,21 @@ def chat_node(state: RAGState) -> dict:
 
 @observe("condense_node", capture_output=False)
 def condense_node(state: RAGState) -> dict:
-    """Rewrite a follow-up into a standalone query using chat history."""
+    """Rewrite a follow-up into a standalone query using chat history.
+
+    Only a follow-up depends on earlier turns, so any other turn skips the extra
+    model call: its own query is already self-contained. A ``standalone_query``
+    already in the state (e.g. produced by an upstream router) is reused as-is.
+    """
     query = state["query"]
     history = state.get("chat_history", []) or []
-    standalone = condense_question(query, history)
+    standalone = str(state.get("standalone_query") or "")
+    if not standalone:
+        standalone = (
+            condense_question(query, history)
+            if state.get("intent") == "followup"
+            else query
+        )
     update_current_span(
         query=query,
         standalone_query=standalone,

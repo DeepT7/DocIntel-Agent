@@ -23,8 +23,9 @@ def apply_changes(
     cache: MetadataCache,
 ) -> dict:
     """Index/remove the files in one debounced watcher batch."""
+    from app.capabilities.insights import remove_insight
     from app.capabilities.registry import sync_outlines
-    from app.ingestion.folder import file_hash, index_paths, remove_paths
+    from app.ingestion.folder import file_hash, index_paths_detailed, remove_paths
 
     root = normalize_root(scope)
     root_path = Path(root)
@@ -56,6 +57,8 @@ def apply_changes(
             remove_paths(paths)
             cache.remove(root, paths)
             sync_outlines(root, {}, {}, paths)
+            for rel_path in paths:
+                remove_insight(root, rel_path)
             stats["deleted"] = len(paths)
         except Exception as error:
             stats["errors"].append(f"delete: {error}")
@@ -68,6 +71,7 @@ def apply_changes(
                 remove_paths([rel_path])
                 cache.remove(root, [rel_path])
                 sync_outlines(root, {}, {}, [rel_path])
+                remove_insight(root, rel_path)
                 stats["deleted"] += 1
             except Exception as error:
                 stats["errors"].append(f"{rel_path}: {error}")
@@ -88,7 +92,11 @@ def apply_changes(
                     stats["skipped"] += 1
                     continue
 
-            chunks, embeddings = index_paths(root_path, [rel_path])
+            chunks, embeddings, failed = index_paths_detailed(root_path, [rel_path])
+            if rel_path in failed:
+                cache.mark_error(root, meta, rel_path, failed[rel_path], INDEX_VERSION)
+                stats["errors"].append(f"{rel_path}: {failed[rel_path]}")
+                continue
             if digest is None:
                 digest = file_hash(root_path / rel_path)
             cache.mark_indexed(root, meta, digest, len(chunks), INDEX_VERSION)

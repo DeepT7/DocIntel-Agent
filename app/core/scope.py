@@ -10,6 +10,8 @@ import platform
 import re
 from pathlib import Path
 
+from app.core.config import SUPPORTED_EXTENSIONS, WORKSPACE_MAX_FILES
+
 
 def resolve_user_path(raw_path: str | Path) -> Path:
     """Return the absolute folder path the user typed."""
@@ -48,3 +50,20 @@ def normalize_root(root: str | Path) -> str:
     folder always produces the same key on a given machine.
     """
     return resolve_user_path(root).as_posix()
+
+
+def list_files(scope: str, limit: int = WORKSPACE_MAX_FILES) -> list[str]:
+    """Relative paths of supported files under ``scope``, sorted."""
+    if not scope:
+        return []
+    root = Path(normalize_root(scope))
+    if not root.exists():
+        return []
+
+    files: list[str] = []
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and path.suffix.lower() in SUPPORTED_EXTENSIONS:
+            files.append(path.relative_to(root).as_posix())
+            if len(files) >= limit:
+                break
+    return files

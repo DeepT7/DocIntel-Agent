@@ -27,6 +27,8 @@ from io import BytesIO
 from functools import lru_cache
 from pathlib import Path
 
+from app.indexing.content import ContentError
+
 MARKDOWN_SOURCES = {".md", ".markdown"}
 HTML_SOURCES = {".html", ".htm"}
 MARKITDOWN_SOURCES = {".docx", ".pptx", ".txt"}
@@ -145,8 +147,10 @@ def canonical_markdown(path: Path) -> str:
     if suffix in MARKDOWN_SOURCES:
         text = path.read_text(encoding="utf-8", errors="replace")
     elif suffix == ".pdf":
+        import pymupdf
         import pymupdf4llm
 
+        _check_pdf_readable(path, pymupdf)
         text = pymupdf4llm.to_markdown(str(path))
     elif suffix in HTML_SOURCES:
         text = _markitdown_html(path)
@@ -155,6 +159,26 @@ def canonical_markdown(path: Path) -> str:
     else:
         raise ValueError(f"unsupported document format: {suffix or path.name}")
     return _normalize_markdown(text)
+
+
+def _check_pdf_readable(path: Path, pymupdf_module) -> None:
+    """Fail early with a clear message for encrypted/corrupt PDFs.
+
+    Without this, ``pymupdf4llm.to_markdown`` raises an opaque
+    ``TypeError: 'NoneType' object is not subscriptable`` for a password-locked
+    PDF, which tells the user nothing.
+    """
+    try:
+        document = pymupdf_module.open(str(path))
+    except Exception as error:
+        raise ContentError(f"cannot open PDF ({error})") from error
+    try:
+        if document.needs_pass:
+            raise ContentError("PDF is password-protected; cannot extract text")
+        if document.page_count == 0:
+            raise ContentError("PDF has no pages")
+    finally:
+        document.close()
 
 
 # --------------------------------------------------------------------------- #
