@@ -32,8 +32,6 @@ from app.retrieval.embedding_cache_store import get_embedding_cache, text_hash
 from app.retrieval.embeddings import embed_texts, record_model
 from app.retrieval.store import get_client
 
-# Legacy append-only JSONL store, kept only for the one-off migration helper.
-CACHE_PATH = INDEX_DIR / "embeddings_cache.jsonl"
 # Deterministic embeddings now live next to the file state, in SQLite.
 CACHE_DB_PATH = INDEX_DIR / "metadata.sqlite3"
 
@@ -61,8 +59,16 @@ def _serialized(fn):
 def _ensure_collection(client: QdrantClient, reset: bool = False) -> bool:
     """Ensure the collection exists with the current schema.
 
-    Returns True when the collection was (re)created, so the caller can force a
-    full re-index (the stored points are gone).
+    Returns True when the points were actually invalidated and must be rebuilt
+    (an explicit ``reset``, or a schema change on an EMPTY collection), so the
+    caller can force a full re-index.
+
+    A schema change (dense dim / missing sparse vector) on a NON-EMPTY
+    collection is an ambiguous, destructive situation: the collection holds
+    thousands of vectors that would be silently dropped. That must be an
+    explicit ``--reset`` decision, never an automatic side effect of a sync (a
+    running server would discover it mid-request). So it raises instead of
+    deleting, and the message says exactly how to rebuild.
     """
     collections = [c.name for c in client.get_collections().collections]
     exists = QDRANT_COLLECTION in collections
@@ -71,6 +77,7 @@ def _ensure_collection(client: QdrantClient, reset: bool = False) -> bool:
     if exists and reset:
         client.delete_collection(collection_name=QDRANT_COLLECTION)
         exists = False
+        recreated = True
 
     if exists:
         params = client.get_collection(QDRANT_COLLECTION).config.params
@@ -80,10 +87,25 @@ def _ensure_collection(client: QdrantClient, reset: bool = False) -> bool:
         sparse_ok = SPARSE_VECTOR_NAME in sparse
         if not (dense_ok and sparse_ok):
             # A dense-dim change (new embedding model) or a missing sparse vector
-            # (upgrade to native hybrid) invalidates the stored points, so rebuild.
-            print("collection schema changed (dense dim / sparse vector); recreating collection")
+            # (upgrade to native hybrid) invalidates the stored points.
+            count = client.count(collection_name=QDRANT_COLLECTION).count
+            if count > 0:
+                raise RuntimeError(
+                    "Qdrant collection "
+                    f"'{QDRANT_COLLECTION}' schema no longer matches the "
+                    "current embedding setup (dense dim / sparse vector) but it "
+                    f"still holds {count} points. Refusing to delete them "
+                    "automatically. Rebuild explicitly with "
+                    "`python -m app.ingestion.folder --reset`, or point at a "
+                    "fresh store via DOCINTEL_STORE__QDRANT_PATH."
+                )
+            print(
+                "collection schema changed (dense dim / sparse vector) on an "
+                "empty collection; recreating it"
+            )
             client.delete_collection(collection_name=QDRANT_COLLECTION)
             exists = False
+            recreated = True
 
     if not exists:
         client.create_collection(
@@ -97,6 +119,8 @@ def _ensure_collection(client: QdrantClient, reset: bool = False) -> bool:
                 SPARSE_VECTOR_NAME: models.SparseVectorParams(modifier=models.Modifier.IDF)
             },
         )
+        # A brand-new (empty) collection means nothing is stored: the caller
+        # must re-index regardless of what the file-state cache remembers.
         recreated = True
     return recreated
 
@@ -141,6 +165,7 @@ def _chunk_payload(chunk: dict) -> dict:
         "doc_type": chunk["doc_type"],
         "char_count": chunk["char_count"],
         "text": chunk["text"],
+        "page": chunk.get("page"),
         "caption": chunk.get("caption"),
         "table_number": chunk.get("table_number"),
         "asset_id": chunk.get("asset_id"),

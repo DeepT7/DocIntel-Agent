@@ -216,6 +216,25 @@ class AnswerNodeToolLoopTest(unittest.TestCase):
         self.assertIn("| alpha | 1 |", captured["contexts"][0])
 
 
+    def test_text_tool_call_in_content_is_not_an_answer(self):
+        table_id = table_id_for(FILE_ID, "s1", 0)
+        raw = _raw_table(table_id, [["Item", "Cost"], ["alpha", "1"]])
+        text_call = (
+            "<tool_call>read_raw_table<arg_key>asset_id</arg_key>"
+            f"<arg_value>{table_id}</arg_value></tool_call>"
+        )
+        responses = [{"ok": True, "content": text_call, "tool_calls": []}]
+
+        with patch(
+            "app.tools.builtin.table_tools.read_raw_table", return_value=raw
+        ):
+            result, captured, mocked = self._run(responses, _table_chunk(table_id))
+
+        self.assertEqual(mocked.call_count, 1)
+        self.assertNotIn("<tool_call>", result["answer"])
+        self.assertEqual(result["answer"], "fallback answer")
+        self.assertEqual(len(captured["contexts"]), 1)
+
     def test_loop_exhausted_forces_final_answer(self):
         from app.core.config import TOOL_LOOP_MAX_ROUNDS
 
@@ -449,3 +468,37 @@ class AnswerNodeWebFallbackTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TextToolCallDetectionTest(unittest.TestCase):
+    def test_detects_prompt_template_calls(self):
+        from app.reasoning.generation import _text_tool_call
+
+        self.assertTrue(
+            _text_tool_call(
+                "<tool_call>inspect_image<arg_key>asset_id</arg_key>"
+                "<arg_value>x_s0_p3</arg_value></tool_call>"
+            )
+        )
+        self.assertTrue(_text_tool_call('```json\n{"tool": "inspect_image"}\n```'))
+
+    def test_plain_answers_are_not_flagged(self):
+        from app.reasoning.generation import _text_tool_call
+
+        self.assertFalse(_text_tool_call("The old gate appears in 1 figure."))
+        self.assertFalse(_text_tool_call('{"answer": 1}'))
+        self.assertFalse(_text_tool_call('{"name": "list_images"}'))
+        self.assertFalse(_text_tool_call(""))
+
+
+class TextToolCallDetectionMoreTest(unittest.TestCase):
+    def test_nested_invoke_and_prose_prefix_are_flagged(self):
+        from app.reasoning.generation import _text_tool_call
+
+        self.assertTrue(
+            _text_tool_call(
+                'I will read the image.<tool_call>inspect_image<arg_key>path'
+                "</arg_key><arg_value>x.pdf</arg_value></tool_call>"
+            )
+        )
+        self.assertTrue(_text_tool_call("<tool_use><name>list_images</name></tool_use>"))

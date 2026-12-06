@@ -53,9 +53,7 @@ from .routing import (
 )
 from .tools import (
     IMAGE_INSPECT_PROMPT,
-    TABLE_TOOL_PROMPT,
     build_image_inspect_prompt,
-    build_table_tool_prompt,
 )
 
 __all__ = [
@@ -70,7 +68,6 @@ __all__ = [
     "NO_CONTEXT_PROMPT",
     "NO_CONTEXT_SYSTEM",
     "ROUTE_PROMPT",
-    "TABLE_TOOL_PROMPT",
     "TURN_ROUTER_PROMPT",
     "build_answer_prompt",
     "build_answer_system",
@@ -85,6 +82,5 @@ __all__ = [
     "build_judge_prompt",
     "build_no_context_prompt",
     "build_route_prompt",
-    "build_table_tool_prompt",
     "build_turn_router_prompt",
 ]

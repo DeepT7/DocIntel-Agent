@@ -210,8 +210,96 @@ class ListImagesToolTest(unittest.TestCase):
         # Must stay valid JSON (not truncated mid-string by the output cap).
         payload = json.loads(output)
         self.assertEqual(payload["count"], 12)
+        self.assertEqual(payload["total"], 12)
+        self.assertEqual(payload["remaining"], 0)
         for entry in payload["images"]:
             self.assertLessEqual(len(entry["caption"]), 200)
+
+    def test_every_figure_is_listed_not_capped(self):
+        cards = [
+            {
+                "path": "doc.md",
+                "file_name": "doc.md",
+                "images": [
+                    {
+                        "image_id": image_id_for(FILE_ID, "s0", i),
+                        "section_id": "s0",
+                        "caption": f"Figure {i}",
+                        "image_path": f"images/{FILE_ID}/{i}.png",
+                    }
+                    for i in range(30)
+                ],
+            }
+        ]
+        with patch("app.capabilities.registry.list_cards", return_value=cards):
+            payload = json.loads(
+                execute_tool(
+                    "list_images", "{}", ToolContext(scope_dir="/tmp/scope")
+                )
+            )
+        self.assertEqual(payload["total"], 30)
+        self.assertEqual(payload["count"], 30)
+        self.assertEqual(payload["remaining"], 0)
+
+    def test_pages_with_offset_and_limit(self):
+        cards = [
+            {
+                "path": "doc.md",
+                "file_name": "doc.md",
+                "images": [
+                    {
+                        "image_id": image_id_for(FILE_ID, "s0", i),
+                        "section_id": "s0",
+                        "caption": f"Figure {i}",
+                        "image_path": f"images/{FILE_ID}/{i}.png",
+                    }
+                    for i in range(30)
+                ],
+            }
+        ]
+        with patch("app.capabilities.registry.list_cards", return_value=cards):
+            page = json.loads(
+                execute_tool(
+                    "list_images",
+                    '{"offset": 25, "limit": 10}',
+                    ToolContext(scope_dir="/tmp/scope"),
+                )
+            )
+        self.assertEqual(page["total"], 30)
+        self.assertEqual(page["count"], 5)
+        self.assertEqual(page["remaining"], 0)
+        self.assertEqual(page["images"][0]["caption"], "Figure 25")
+
+    def test_filters_to_the_documents_in_scope(self):
+        def card(path, count):
+            return {
+                "path": path,
+                "file_name": path,
+                "images": [
+                    {
+                        "image_id": image_id_for(FILE_ID, "s0", i),
+                        "section_id": "s0",
+                        "caption": f"{path} figure {i}",
+                        "image_path": f"images/{FILE_ID}/{path}-{i}.png",
+                    }
+                    for i in range(count)
+                ],
+            }
+
+        cards = [card("a.pdf", 5), card("b.pdf", 4)]
+        with patch("app.capabilities.registry.list_cards", return_value=cards):
+            payload = json.loads(
+                execute_tool(
+                    "list_images",
+                    "{}",
+                    ToolContext(
+                        scope_dir="/tmp/scope", extra={"doc_paths": ["b.pdf"]}
+                    ),
+                )
+            )
+        self.assertEqual(payload["total"], 4)
+        self.assertNotIn("a.pdf", {entry["path"] for entry in payload["images"]})
+        self.assertEqual({entry["path"] for entry in payload["images"]}, {"b.pdf"})
 
     def test_registry_advertises_list_images(self):
         from app.tools.registry import get_openai_tools

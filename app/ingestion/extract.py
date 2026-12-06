@@ -288,6 +288,102 @@ def _blocks_from_markdown(text: str) -> list[dict]:
     return blocks
 
 
+def _pdf_page_markdowns(path: Path) -> list[tuple[int, str]] | None:
+    """Canonical Markdown per PDF page as ``(page_number, markdown)``.
+
+    ``page_chunks=True`` is the only reliable source of PDF page boundaries: the
+    flattened ``to_markdown`` output loses them. Returns ``None`` when PyMuPDF4LLM
+    is unavailable or yields nothing, so the caller can fall back to one string.
+    """
+    try:
+        import pymupdf
+        import pymupdf4llm
+    except ImportError:
+        return None
+
+    _check_pdf_readable(path, pymupdf)
+    try:
+        chunks = pymupdf4llm.to_markdown(str(path), page_chunks=True)
+    except Exception:
+        return None
+    if not isinstance(chunks, list):
+        return None
+
+    pages: list[tuple[int, str]] = []
+    for chunk in chunks:
+        if not isinstance(chunk, dict):
+            continue
+        metadata = chunk.get("metadata") or {}
+        try:
+            page_number = int(metadata.get("page_number") or 0)
+        except (TypeError, ValueError):
+            page_number = 0
+        if page_number < 1:
+            continue
+        pages.append((page_number, _normalize_markdown(chunk.get("text") or "")))
+    return pages or None
+
+
+_SLIDE_MARKER_RE = re.compile(r"<!--\s*Slide number:\s*(\d+)\s*-->")
+
+
+def _split_slides(path: Path) -> list[tuple[int, str]] | None:
+    """Canonical Markdown per PPTX slide as ``(slide_number, markdown)``.
+
+    MarkItDown marks each slide with ``<!-- Slide number: N -->``, but
+    ``_normalize_markdown`` would strip that comment. Split on the markers first,
+    then normalise each slide's body. ``None`` when the format is not PPTX or the
+    markers are absent.
+    """
+    try:
+        markdown = _markitdown().convert(str(path)).markdown or ""
+    except Exception:
+        return None
+    parts = _SLIDE_MARKER_RE.split(markdown)
+    # split() yields [pre, "1", body1, "2", body2, ...]; drop the leading prelude.
+    slides: list[tuple[int, str]] = []
+    for index in range(1, len(parts) - 1, 2):
+        try:
+            slide_number = int(parts[index])
+        except ValueError:
+            continue
+        slides.append((slide_number, _normalize_markdown(parts[index + 1])))
+    return slides or None
+
+
+def _tag_page(blocks: list[dict], page: int) -> list[dict]:
+    return [{**block, "page": page} for block in blocks]
+
+
 def extract_blocks(path: Path) -> list[dict]:
-    """Return ordered blocks (headings, text, tables) for a supported file."""
+    """Return ordered blocks (headings, text, tables) for a supported file.
+
+    Paginated formats carry a 1-indexed ``page`` on every block: PDF -> PDF page,
+    PPTX -> slide number. Other formats have no page boundaries and omit ``page``.
+    """
+    suffix = path.suffix.lower()
+    if suffix == ".pdf":
+        pages = _pdf_page_markdowns(path)
+        if pages:
+            blocks: list[dict] = []
+            for page_number, markdown in pages:
+                blocks.extend(_tag_page(_blocks_from_markdown(markdown), page_number))
+            return blocks
+    elif suffix == ".pptx":
+        slides = _split_slides(path)
+        if slides:
+            blocks = []
+            for slide_number, markdown in slides:
+                blocks.extend(_tag_page(_blocks_from_markdown(markdown), slide_number))
+            return blocks
     return _blocks_from_markdown(canonical_markdown(path))
+
+
+def page_unit_for(path: Path) -> str | None:
+    """What ``page`` means for this format: ``"page"``, ``"slide"`` or ``None``."""
+    suffix = path.suffix.lower()
+    if suffix == ".pdf":
+        return "page"
+    if suffix == ".pptx":
+        return "slide"
+    return None

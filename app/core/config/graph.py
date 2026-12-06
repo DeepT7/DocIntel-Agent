@@ -28,8 +28,6 @@ class GraphSettings(ConfigGroup):
     table_max_chars: int = 6000
 
     # Table tool: on-demand raw-table fetch before answer generation.
-    table_tool_max_tables: int = 3
-    table_tool_context_chars: int = 6000
 
     # Bounded tool-calling loop in answer_node: max rounds of LLM -> tool calls.
     # 0 disables provider-side tools (plain single-pass generation). Reading one
@@ -40,6 +38,3 @@ class GraphSettings(ConfigGroup):
     tool_result_max_chars: int = 6000
     # Cap on one document summary returned by ``get_document_insight``.
     insight_tool_max_chars: int = 4000
-
-    # Image tool: max figure stubs (id + caption) listed for the answer model.
-    image_max_entries: int = 12

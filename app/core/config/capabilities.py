@@ -11,12 +11,5 @@ class CardSettings(ConfigGroup):
     cache_hash_len: int = 8
 
 
-class InsightSettings(ConfigGroup):
-    # A document whose full text fits here is summarized in a single call.
-    single_pass_chars: int = 14000
-    # When map-reducing, chunks are packed into groups of about this size.
-    map_group_chars: int = 6000
-
-
 class WorkspaceSettings(ConfigGroup):
     max_files: int = 300

@@ -7,6 +7,7 @@ modules go here so ``import app.tools`` alone populates the catalog.
 from . import (  # noqa: F401
     image_tools,
     insight_tools,
+    keyword_tools,
     search_tools,
     section_tools,
     table_tools,
@@ -15,6 +16,7 @@ from . import (  # noqa: F401
 __all__ = [
     "image_tools",
     "insight_tools",
+    "keyword_tools",
     "search_tools",
     "section_tools",
     "table_tools",

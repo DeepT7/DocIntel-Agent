@@ -3,9 +3,10 @@ requests==2.33.1
 beautifulsoup4==4.15.0
 lxml==6.1.1
 python-dotenv==1.2.2
-google-genai==2.12.1
 qdrant-client==1.19.1
 fastembed==0.8.1
+# Cross-platform process-lifetime lock for the embedded Qdrant folder.
+filelock>=3.13
 markitdown[docx,pptx]==0.1.9
 pymupdf4llm==1.28.2
 

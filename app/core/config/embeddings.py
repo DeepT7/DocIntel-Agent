@@ -9,12 +9,6 @@ from .base import OPENROUTER_BASE_URL, ConfigGroup, env_str
 
 
 class EmbeddingSettings(ConfigGroup):
-    # Provider: "gemini" (google-genai) or "openrouter". Corpus and query
-    # embeddings MUST use the same provider + model.
-    provider: str = Field(
-        default_factory=lambda: env_str("EMBEDDING_PROVIDER", default="openrouter")
-    )
-    model_name: str = "gemini-embedding-2"
     openrouter_base_url: str = OPENROUTER_BASE_URL
     openrouter_model: str = Field(
         default_factory=lambda: env_str(

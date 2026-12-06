@@ -17,7 +17,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from app.core.config import IMAGE_MAX_ENTRIES, settings
+from app.core.config import settings
 from app.core.prompts import build_image_inspect_prompt
 from app.core.scope import normalize_root
 from app.ingestion.raw_assets import read_raw_image
@@ -135,17 +135,22 @@ def available_images(scope: str | None, paths: list[str] | None = None) -> list[
 def _image_stub_entries(
     images: list[dict],
     *,
-    max_entries: int = IMAGE_MAX_ENTRIES,
+    offset: int = 0,
+    limit: int = 0,
     caption_chars: int = 160,
 ) -> list[dict]:
     """Compact ``{asset_id, caption, path}`` entries for the ``list_images`` tool.
 
     Captions are clipped: the tool is for discovery (id + a hint), and full
     captions would overflow ``max_output_chars`` and truncate the JSON mid-string.
-    ``inspect_image`` sends the full caption to the VLM separately.
+    ``inspect_image`` sends the full caption to the VLM separately. Every image is
+    reachable: ``offset``/``limit`` page through the full list instead of cutting
+    it at a hard cap (``limit <= 0`` means "all remaining").
     """
+    start = max(0, int(offset))
+    stop = start + int(limit) if int(limit) > 0 else None
     entries: list[dict] = []
-    for item in images[: max(0, int(max_entries))]:
+    for item in images[start:stop]:
         caption = str(item.get("caption") or "").strip()
         if len(caption) > caption_chars:
             caption = caption[:caption_chars].rstrip() + "…"
@@ -163,7 +168,21 @@ def _image_stub_entries(
 # Agent tool: list_images() — discover figures on demand
 # --------------------------------------------------------------------------- #
 class ListImagesArgs(BaseModel):
-    """Arguments for ``list_images`` (no required input)."""
+    """Arguments for ``list_images`` (all optional)."""
+
+    offset: int = Field(
+        default=0,
+        ge=0,
+        description="Skip this many figures from the start of the list.",
+    )
+    limit: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Maximum figures to return; 0 returns every remaining figure. "
+            "Use offset/limit to page through a long list."
+        ),
+    )
 
 
 @register_tool(
@@ -172,23 +191,37 @@ class ListImagesArgs(BaseModel):
         "List the figures (charts, diagrams, screenshots) available in the "
         "selected documents, with each image id and caption. Metadata only: it "
         "does not read image pixels. Call it when the context does not show the "
-        "figure you need, then call inspect_image with an id from the list."
+        "figure you need, then call inspect_image with an id from the list. "
+        "Long lists are paged with offset/limit; the reply reports the total and "
+        "whether more figures remain."
     ),
     args_schema=ListImagesArgs,
-    max_output_chars=4000,
+    max_output_chars=6000,
 )
 def list_images_handler(args: ListImagesArgs, ctx: ToolContext) -> dict:
     """Handler for the registered ``list_images`` tool (no VLM, metadata only)."""
     try:
-        images = available_images(ctx.scope_dir)
+        images = available_images(
+            ctx.scope_dir, paths=list(ctx.extra.get("doc_paths") or [])
+        )
     except Exception as error:  # never crash the answer turn
         return {"error": f"{type(error).__name__}: {error}", "images": []}
-    entries = _image_stub_entries(images)
+    total = len(images)
+    entries = _image_stub_entries(images, offset=args.offset, limit=args.limit)
+    shown_end = args.offset + len(entries)
+    remaining = max(0, total - shown_end)
     return {
         "count": len(entries),
+        "total": total,
+        "offset": args.offset,
+        "remaining": remaining,
         "images": entries,
         "hint": (
-            "Call inspect_image with an asset_id above to read that figure."
+            f"Call inspect_image with an asset_id above to read that figure. "
+            f"{remaining} more figure(s) remain; call list_images with "
+            f"offset={shown_end} to see them."
+            if entries and remaining
+            else "Call inspect_image with an asset_id above to read that figure."
             if entries
             else "No figures available in the selected documents."
         ),

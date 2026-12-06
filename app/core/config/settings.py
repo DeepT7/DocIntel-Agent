@@ -16,7 +16,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .capabilities import (
     CardSettings,
-    InsightSettings,
     WorkspaceSettings,
 )
 from .embeddings import EmbeddingSettings
@@ -63,7 +62,6 @@ class Settings(BaseSettings):
     images: ImageSettings = Field(default_factory=ImageSettings)
 
     cards: CardSettings = Field(default_factory=CardSettings)
-    insights: InsightSettings = Field(default_factory=InsightSettings)
     workspace: WorkspaceSettings = Field(default_factory=WorkspaceSettings)
 
     state: StateSettings = Field(default_factory=StateSettings)

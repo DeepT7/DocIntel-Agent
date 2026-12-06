@@ -8,7 +8,7 @@ description of the pipeline, not a usage guide (setup and commands live in
 - Ingestion / indexing: `app/ingestion/folder.py`, `app/ingestion/extract.py`, `app/ingestion/assets.py`, `app/ingestion/chunking.py`, `app/ingestion/raw_assets.py`
 - Retrieval: `app/retrieval/retrieve.py`, `app/retrieval/embeddings.py`, `app/retrieval/embedding_cache_store.py`, `app/retrieval/store.py`
 - Reasoning: `app/reasoning/rag_graph.py`, `app/reasoning/answer.py`, `app/core/prompts.py`
-- Tools: `app/tools/base.py`, `app/tools/registry.py`, `app/tools/builtin/table_tools.py`, `app/tools/builtin/image_tools.py`, `app/tools/builtin/section_tools.py`
+- Tools: `app/tools/base.py`, `app/tools/registry.py`, `app/tools/builtin/table_tools.py`, `app/tools/builtin/image_tools.py`, `app/tools/builtin/section_tools.py`, `app/tools/builtin/keyword_tools.py`
 - Evaluation: `app/evaluation/run_eval.py`, `app/evaluation/answer_eval.py`
 
 ---
@@ -24,24 +24,21 @@ flowchart TD
         S3["3 · Annotate blocks<br/>merge page-break tables + captions"]
         S4["4 · Chunk<br/>text chunks + table/image stubs"]
         S4B["4.1 · Raw asset store<br/>tables/*.json, images/*"]
-        S5["5 · Embed<br/>stub/text -> dense vectors (cached)"]
-        S6["6 · Index<br/>upsert dense + sparse into Qdrant"]
+        S6["5 · Embed & upsert<br/>dense + sparse into Qdrant"]
 
-        S1 --> S2 --> S3 --> S4 --> S5 --> S6
+        S1 --> S2 --> S3 --> S4 --> S6
         S2 -. "blocks" .-> S3
         S2 -. "PDF picture boxes / Office media / local refs" .-> S2B
-        S2B -. "filtered images + manifest" .-> S4B
-        S2B -. "image manifest" .-> S4
-        S4 -. "raw tables" .-> S4B
-        S4 -. "chunks" .-> S5
-        S5 -. "vectors" .-> S6
+        S2B -. "filtered images + manifest" .-> S4
+        S4 -. "chunks + table/image stubs" .-> S6
+        S4 -. "raw tables + images" .-> S4B
         S6 -. "points (stubs + pointers)" .-> S4B
     end
 
     subgraph ONLINE["ONLINE — answer a question"]
         Q1["7 · Retrieve<br/>hybrid dense + BM25 (RRF)<br/>+ table_number filter"]
         Q2["8 · Score gate<br/>drop chunks below threshold<br/>(locked chunks always pass)"]
-        Q5["9 · Answer<br/>hydrate table stubs -> prompt<br/>tools: read_raw_table, read_section, web_search"]
+        Q5["9 · Answer<br/>hydrate table/image stubs -> prompt<br/>tools: read_raw_table, read_section, get_document_insight, inspect_image, web_search"]
 
         Q1 --> Q2 --> Q5
         Q5 -. "read_raw_table(asset_id)" .-> S4B
@@ -244,7 +241,7 @@ The chunker walks the annotated blocks and tracks the **current heading** (initi
 
 | Incoming block | Processing |
 | --- | --- |
-| `heading` | Flush the body buffered under the previous heading (`emit_body()`), then push a node on the heading stack. The node gets a **materialized path id** (`s4`, `s4.1`, …; structural fallbacks `x1`/`s4.x1`), a clean title, a parsed section number and a depth. A heading is **never emitted as a chunk by itself** — it becomes the `section_id`/`section_ancestors` (and a clean text prefix) of the chunks that follow. |
+| `heading` | Flush the body buffered under the previous heading (`emit_body()`), then push a node on the heading stack. The node gets a **positional id** (`x1`, `x1.x2`, …; `-2` on duplicates), a clean title, a parsed section number and a depth. A heading is **never emitted as a chunk by itself** — it becomes the `section_id`/`section_ancestors` (and a clean text prefix) of the chunks that follow. |
 | `text` / `picture` | Appended to a running `body` buffer. |
 | `table` | Flush the body, then emit **one atomic `table_stub` chunk** (never split) and append a pointer line to the prose. See below. |
 
@@ -257,18 +254,17 @@ For each table the chunker:
    rows (capped at `MAX_ROW_KEYS = 40`).
 3. Emits a compact **`table_stub`** chunk whose text is:
    ```
-   [TABLE STUB | ID: <table_id>]
    Caption: <author caption, else table_caption(rows)>
    Columns: <comma list of headers>
    Row Entities: <comma list of row_keys>
-   Total Rows: <N>
    ```
-   The **data rows themselves are not embedded** — only this semantic summary.
+   The **data rows themselves are not embedded** — only this semantic summary. The
+   `table_id` and row count live in the payload, not the embedded text.
 4. Appends a reference line `[Ref Table: <table_id> - <caption>]` to the running
    body, so prose and table stay linked.
 5. Appends the **full raw table** (`headers`, `rows`, `content`, `caption`,
-   `table_number`, `section_id`, `breadcrumb`, counts) to the file's table
-   manifest, written to `data/index/assets/tables/<file_id>.json`.
+   `table_number`, `section_id`, `breadcrumb`, `row_count`, `col_count`) to the
+   file's table manifest, written to `data/index/assets/tables/<file_id>.json`.
 
 A picture region promoted to a table (`rows=[]`, `content=<text>`) keeps its
 extracted text in the stub (there are no columns/rows to summarize) and stores
@@ -282,10 +278,9 @@ chunks (no VLM call at ingest):
 
 1. Deterministic id `image_id = "{file_id}_s0_p{index}"` (bound to the `Overview`
    section, since the asset manifest carries no section mapping).
-2. Stub text:
+2. Stub text (id/path live in the payload only):
    ```
-   [IMAGE STUB | ID: <image_id> | Path: <asset_path>]
-   Caption: <caption, when present>
+   [Image: <caption>]     # or [Image: figure] when there is no caption
    ```
 3. A reference line `[Ref Image: <image_id> - <caption>]` is appended to the body.
 
@@ -317,9 +312,9 @@ tables).
 - A table is always exactly one `table_stub` chunk; a text run is ≥1 chunk depending on length.
 - A heading with no body produces no chunk of its own, but its node still appears in the
   canonical tree when any descendant chunk carries it in `section_ancestors`.
-- `section_id` keeps the printed section path when consistent (`s4`, `s4.1`) and
-  falls back to a structural id (`x1`, `s4.x1`) for unnumbered/wrapped headings; duplicate
-  printed paths get a `-2` suffix, so every id is unique.
+- `section_id` is purely positional: `x1`, `x1.x2`, … (a `-2` suffix disambiguates
+  duplicates), so every id is unique. Printed section numbers (`4.1`) are stored as
+  metadata, not used to build the id.
 - A table stub shares its section's `section_id`; asking for that section returns prose **and**
   table stubs.
 - The contextual header uses clean titles (no `**`, no synthetic `(Table)` suffix).
@@ -352,10 +347,9 @@ written in §2.1.
 2. `get_many([c["text"] for c in chunks], model)` is one batched
    `WHERE model = ? AND text_hash IN (...)` — a B-tree lookup that returns **only the
    vectors this run needs**, never the whole cache. `pending` is whatever is missing.
-3. `embed_texts()` batches the pending texts to the configured provider:
-   - `EMBEDDING_PROVIDER=openrouter` → `OPENROUTER_EMBEDDING_MODEL`
-   - `EMBEDDING_PROVIDER=gemini` → `EMBEDDING_MODEL`
-   with retry/backoff (and per-minute pacing on the Gemini free tier).
+3. `embed_texts()` batches the pending texts to OpenRouter
+   (`OPENROUTER_EMBEDDING_MODEL`, default `qwen/qwen3-embedding-8b`) with
+   retry/backoff.
 4. Each freshly embedded batch is written with `INSERT OR REPLACE` before the next
    batch starts, so a crash mid-run keeps every batch already paid for.
 
@@ -364,12 +358,6 @@ metadata and no copy of the text (the hash is enough to look a row up). Chunk ty
 position come from the chunk record / Qdrant payload, not from the cache. Memory stays
 flat regardless of corpus size: a one-file re-index touches a few dozen rows, not the
 whole store.
-
-**Migration:** older builds kept an append-only JSONL memo
-(`data/index/embeddings_cache.jsonl`, ~93 KB per chunk once parsed). It is imported
-once by `python -m app.scripts.migrate_embedding_cache` (idempotent, keeps the same
-vectors); the JSONL file itself is no longer read and can be deleted with
-`--delete-jsonl`.
 
 **Output:** a dense vector for every chunk (from cache or freshly embedded).
 
@@ -381,10 +369,13 @@ vectors); the JSONL file itself is no longer read and can be deleted with
 
 **Processing**
 
-1. `_ensure_collection()` guarantees the collection schema. It **recreates** the
-   collection when `--reset` is set, when the dense vector name/dimension changed (new
-   embedding model), or when the sparse vector is missing (upgrade to native hybrid).
-   A recreation forces a full re-index.
+1. `_ensure_collection()` guarantees the collection schema. It recreates the
+   collection when `--reset` is set, or when the dense vector name/dimension / sparse
+   vector changed **and the collection is empty** (brand-new). On a schema mismatch in
+   a non-empty collection it raises instead of deleting silently —
+   `python -m app.ingestion.folder --root <dir> --reset` is required to rebuild.
+   `sync_folder` also self-heals: if the live point count is below what `file_state`
+   expects (an empty/wiped store), it forces a re-index of every file.
 2. Every chunk is written as a `PointStruct` with **two vectors**:
    ```python
    models.PointStruct(
@@ -441,18 +432,22 @@ sparse_vectors_config = { "bm25":  SparseVectorParams(modifier=IDF) }
 
 **Processing**
 
-- The query is embedded with the **same provider/model used for the corpus**
+- The query is embedded with the **same model used for the corpus**
   (`embed_query`), and the BM25 query is encoded by Qdrant from the raw text.
 - `dense_search()` — pure semantic search over the `dense` vector.
 - `vector_search()` — native **hybrid**: a dense prefetch and a sparse BM25 prefetch
-  (`prefetch_limit = max(top_k * 4, 20)`), fused by Qdrant with **Reciprocal Rank
-  Fusion**. Because RRF returns a rank aggregate (not a calibrated similarity), a
+  (`fetch_limit = max(3·top_k, top_k+10)`, then
+  `prefetch_limit = max(fetch_limit * 2, 20)`), fused by Qdrant with **Reciprocal
+  Rank Fusion**. Because RRF returns a rank aggregate (not a calibrated similarity), a
   separate dense query is run to keep a real `semantic_score` for the grading gate.
 - Each hit is normalised into a result dict: `score` (fused), `semantic_score`,
   `keyword_score`, `chunk_id`, `file_id`, `url`, `title`, `section_id`,
   `section_ancestors`, `section_titles`, `section_title_clean`, `chunk_type`,
   `section_heading`, `text`, `caption`, `table_number`, plus the stub pointers
-  `asset_id`, `asset_path`, `headers`, `row_count`.
+  `asset_id`, `asset_path`, `headers`, `row_count`, plus the full chunk payload
+  (`path`, `root`, `file_name`, `breadcrumbs`, section depth/number fields,
+  `doc_type`). `keyword_score` is always `0.0` in `vector_search` (the RRF score is
+  fused, not split).
 - `section_chunks(scope, path, section_ids, include_descendants=...)` is the structural
   reader: it filters `section_id` (exact leaf, used by small-to-big) or
   `section_ancestors` (parent → whole subtree) with `MatchAny(any=[…])`. Raw heading
@@ -477,7 +472,6 @@ separate external-search node):
 flowchart LR
     START --> classify
     classify -- chat --> chat --> END
-    classify -- workspace --> workspace --> END
     classify -- followup --> condense --> retrieve
     classify -- question --> retrieve
     retrieve -- "score gate" --> answer --> END
@@ -486,10 +480,10 @@ flowchart LR
 
 | Stage | Processing |
 | --- | --- |
-| `classify` | Route the turn to `chat`, `workspace`, `followup` or `question`. |
+| `classify` | Route the turn to `chat`, `followup` or `question`. |
 | `condense` | If there is `chat_history`, rewrite the follow-up into a standalone query; otherwise pass it through unchanged (no LLM call). |
 | `retrieve` | `vector_search` (hybrid RRF) at `DEFAULT_TOP_K = 5`. Explicit "Table N"/"Bảng N" references are detected first and their stubs locked in via `table_chunks` (payload filter). At the end, a deterministic gate drops vector chunks whose `semantic_score` is below `SCORE_THRESHOLD` (0.2); metadata-locked "Table N" chunks always pass. |
-| `answer` | Section-expand, **hydrate table/image stubs**, run the bounded tool loop (`read_raw_table`, `list_sections`, `read_section`, `list_images`, `inspect_image`, plus `web_search` when `allow_external`), then generate. |
+| `answer` | Section-expand, **hydrate table/image stubs**, run the bounded tool loop (`read_raw_table`, `list_sections`, `read_section`, `get_document_insight`, `list_images`, `inspect_image`, plus `web_search` when `allow_external`), then generate. |
 
 **Table/image hydration (answer building)** — `_sources_for_answer()` in
 `rag_graph.py` runs, in order:
@@ -505,17 +499,14 @@ flowchart LR
    images retrieval returned reach the context (their stubs already carry a real
    `asset_id`). Figures not retrieved are **not** listed up front; the model calls
    `list_images` to discover them on demand, so a text-only turn pays no image cost.
-4. `_fetch_requested_tables()` — a **bounded tool pass**: only when the turn involves
-   tables, a utility model is shown the Document Card table manifest
-   (`available_tables`) and the current context, and may request up to
-   `TABLE_TOOL_MAX_TABLES` (3) ids it still needs. Each is fetched with
-   `read_raw_table_tool` (id validated against `_TABLE_ID_RE`) and appended as a fresh
-   `table_stub` chunk. This covers unretrieved tables and rows truncated inline.
+There is **no separate table pre-pass**. Unretrieved or inline-truncated tables are
+reached by the answer model calling the `read_raw_table` tool (`asset_id`,
+`row_keyword`, `limit`) inside the bounded tool loop.
 
-`read_raw_table` is exposed as the tool schema `READ_RAW_TABLE_TOOL` (`table_id: str`)
-and mirrored by the manifest prompt. Images have two tools: `list_images` (no args;
-lists each figure's id + clipped caption from the Document Cards, metadata only, capped
-at `IMAGE_MAX_ENTRIES` = 12) lets the model discover figures the context did not show,
+`read_raw_table` is registered as an agent tool (`asset_id`, `row_keyword`, `limit`). Images have two tools: `list_images` (optional `offset`/`limit`;
+lists each figure's id + clipped caption from the Document Cards of the documents in
+scope, metadata only, paged so every figure is reachable) lets the model discover
+figures the context did not show,
 and `inspect_image` (`asset_id`, optional `question`) reads one: it loads the stored PNG
 by validated id, sends it to a light vision model (`settings.images.vision_models`,
 default `google/gemini-2.5-flash` then `qwen/qwen2.5-vl-72b-instruct` via OpenRouter)
@@ -523,13 +514,26 @@ and returns its reading as text, so the answer model can stay text-only. The sim
 `answer_question()` path in `answering.py` also runs both hydration steps, so non-graph
 callers see raw rows too.
 
+**Literal lookup (`search_text`).** Vector retrieval and Qdrant's sparse BM25 both
+tokenise, so exact markers (`[29]`, `ALG-3`, `QĐ-123/2025`) are diluted (`[29]` → `29`,
+matching `29%`/`page 29`/`2029`). `search_text(query, doc?, limit?)`
+(`app/tools/builtin/keyword_tools.py`) deliberately avoids `MatchText`: it scrolls the
+scope's payloads with `with_vectors=False` and a projected `with_payload`, applies a
+case-insensitive Python substring match (stop words are kept: they are ordinary text;
+no regex, no word-boundary anchoring — the model decides what to search), dedupes by
+`chunk_id`,
+stops at `KEYWORD_SEARCH_LIMIT` (8) and reports `truncated: true` when hits remain.
+It needs no re-index and no embedding call. The model chooses any word or phrase to
+search (identifiers, names, numbers, symbols, codes) — there is no fixed query; the
+vector/BM25 path stays the default for natural-language questions.
+
 Sections are read on demand, not locked up front. `list_sections` (`doc` optional;
 indented outline with ids/numbers/titles from the Document Card) lets the model find
 an id, and `read_section` (`section` = id, number in any language, or title; `doc`
 optional) reads that section including its subsections and table chunks. Matching is
 pure Python (`app/tools/builtin/section_match.match_section`): exact id → exact number
-(only when the number exists in this outline) → exact title → unique title substring;
-anything ambiguous or unknown returns an error with candidates instead of guessing.
+(only when the number exists in this outline) → exact title; anything ambiguous or
+unknown returns an error with candidates instead of guessing.
 Above `SECTION_READ_MAX_CHARS` (12000) the tool returns the section intro plus its
 child sections with sizes (`mode: outline`) so the model narrows down. A leaf section
 that is still too long returns one bounded window (`mode: truncated`) plus
@@ -550,12 +554,12 @@ This replaced the old hidden utility-LLM section resolver that ran inside
 
 Supporting processing:
 
-- Prompts are centralised in `app/core/prompts.py` and filled with `__PLACEHOLDER__`
-  tokens via `str.replace` (never `str.format`, to avoid clashing with literal JSON
-  braces).
+- Prompts are centralised in the `app/core/prompts/` package and filled with
+  `__PLACEHOLDER__` tokens by a single regex pass (`_fill`), never `str.format`, to
+  avoid clashing with literal JSON braces.
 - Auxiliary calls (`condense`, `classify`) run on the fast, non-reasoning
   `OPENROUTER_UTILITY_MODELS`; answers run on `OPENROUTER_GENERATION_MODELS`.
-- `_ready_models()` / cooldown in `answer.py` skip models that recently failed.
+- `_ready_models()` / cooldown in `app/reasoning/generation.py` skip models that recently failed.
 - `clean_text()` sanitises query text (drops lone surrogates from non-UTF-8 mounts).
 - Multi-turn context is kept by the CLI: history is appended after each successful
   answer, `:reset` clears it, and a declining answer is not added to history.
@@ -586,8 +590,8 @@ Two independent evaluation stages measure different layers.
 
 - Generates one answer per gold question via `run_rag()`, checkpointing answers after
   each question.
-- An **LLM-as-judge** (a model distinct from the generation chain, to reduce
-  self-preference bias) scores each answer 1–5 on **faithfulness**,
+- An **LLM-as-judge** (`JUDGE_MODEL = OPENROUTER_UTILITY_MODELS[0]`, currently
+  `qwen/qwen3-30b-a3b-instruct-2507`) scores each answer 1–5 on **faithfulness**,
   **answer_relevance**, and **citation_accuracy**.
 - The judge response is parsed tolerantly (flat or nested JSON, code fences); a
   malformed response skips that question rather than crashing.
@@ -603,10 +607,9 @@ Two independent evaluation stages measure different layers.
 | 2.1 Assets | file bytes (PDF picture boxes, Office media, local image refs) | filtered images + `data/index/assets/images/<file_id>/manifest.json` |
 | 3 Annotate | blocks | merged tables + annotated blocks (captions, picture promotion) |
 | 4 Chunk | annotated blocks, image manifest | chunk records; raw tables -> `data/index/assets/tables/<file_id>.json` |
-| 5 Embed | chunk text (stub text included), `embedding_cache` table | dense vectors, new cache rows |
-| 6 Index | vectors + chunk records | `output/qdrant_db/` (`docs_local`), `file_state` rows in `metadata.sqlite3`; deletes stale raw assets |
+| 5 Embed & upsert | chunk text (stub text included), `embedding_cache` table | dense + sparse vectors in `output/qdrant_db/` (`docs_local`), new cache rows, `file_state` rows; deletes stale raw assets |
 | Cache prune | Qdrant chunk texts, `embedding_cache` hashes | `embedding_cache` rows deleted |
-| 7 Retrieve | query, `docs_local`, Document Cards | ranked chunks (incl. raw-table JSON via `read_raw_table`) |
+| 7 Retrieve | query, `docs_local`, Document Cards | ranked chunks |
 | 8 Reason | ranked chunks, raw tables/images, chat history, web | answer + sources |
 | 9 Eval | questions, retrievers, `run_rag` | `output/eval_report.json`, `output/answer_eval/*.json` |
 
@@ -639,8 +642,8 @@ Two independent evaluation stages measure different layers.
 - **Retrieval uses payload metadata, not text matching, for references.** "Table N" uses
   a `table_number` filter (`table_chunks`); hydration uses `asset_id`, never a path
   guess.
-- **Sections are identified by materialized paths, not heading text.** `section_id`
-  (`s4.1`; `x`/`-2` fallbacks for unnumbered or duplicate paths) and
+- **Sections are identified by positional paths, not heading text.** `section_id`
+  (`x1`, `x1.x2`; `-2` on duplicates) and
   `section_ancestors` are generated at ingestion; `MatchAny` on `section_ancestors`
   returns a parent's whole subtree. `section_heading` is display / evaluation metadata
   only and must never be used as a retrieval filter.

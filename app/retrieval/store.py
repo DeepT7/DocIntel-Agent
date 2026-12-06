@@ -27,6 +27,18 @@ What this module does about it
 * clears the lock automatically when the owning process is dead;
 * otherwise raises a short, actionable message instead of the raw traceback.
 
+Process-lifetime lock
+---------------------
+Embedded Qdrant already takes its own ``.lock`` (via ``portalocker``), but on a
+network/mounted filesystem (e.g. a Windows drive under WSL) that advisory lock
+can be silently ignored, letting a second process open the same folder and
+``delete_collection`` under the first one — which still holds the old collection
+in RAM. To fail fast before that happens, the first ``get_client()`` in embedded
+mode also takes a cross-platform ``filelock`` on ``.instance.lock`` (with pid
+recorded inside it) and holds it until the process exits. A second process gets
+``EmbeddedStoreLocked`` immediately instead of corrupting the store. The lock is
+released in ``_close`` (atexit), never per write.
+
 For true concurrent access (server + CLI + eval at the same time), run a Qdrant
 server and set ``QDRANT_URL`` (see ``app/core/config.py``).
 
@@ -41,6 +53,7 @@ import threading
 import time
 from pathlib import Path
 
+from filelock import FileLock, Timeout
 from qdrant_client import QdrantClient
 
 from app.core.config import (
@@ -50,8 +63,6 @@ from app.core.config import (
     STORE_OPEN_RETRIES,
     STORE_OPEN_RETRY_DELAY,
 )
-
-COLLECTION = QDRANT_COLLECTION
 
 _client: QdrantClient | None = None
 
@@ -65,6 +76,15 @@ _client_lock = threading.Lock()
 # ``.lock`` holds an anonymous advisory lock with no owner info, so this file is
 # how we name the holder and tell a stale lock from a live one.
 _PID_FILE = QDRANT_PATH / ".docintel.pid"
+
+# Process-lifetime instance lock for embedded mode (see module docstring). Holds
+# the owner pid inside the file so a second process can name the holder.
+_INSTANCE_LOCK_PATH = QDRANT_PATH / ".instance.lock"
+_instance_lock: FileLock | None = None
+
+
+class EmbeddedStoreLocked(RuntimeError):
+    """Another live process owns the embedded store; refuse to touch it."""
 
 # A reload or a quick restart may take a moment to release the lock; retry a few
 # times before declaring a real conflict.
@@ -198,6 +218,65 @@ def _open_embedded() -> QdrantClient:
     raise _locked_message(last_error) from last_error
 
 
+def _instance_holder() -> int | None:
+    """PID recorded inside ``.instance.lock`` by the process holding it."""
+    try:
+        return int(_INSTANCE_LOCK_PATH.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _acquire_instance_lock() -> FileLock:
+    """Take the process-lifetime embedded lock, or fail fast with a clear reason.
+
+    ``timeout=0`` means no waiting: a second process must not start work that it
+    would only fail halfway through. The holder's pid is written after acquiring
+    so a later process can name it.
+    """
+    global _instance_lock
+    if _instance_lock is not None and _instance_lock.is_locked:
+        return _instance_lock
+
+    _INSTANCE_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    lock = FileLock(str(_INSTANCE_LOCK_PATH), timeout=0)
+    try:
+        lock.acquire()
+    except Timeout as error:
+        holder = _instance_holder()
+        holder_note = f" (held by pid {holder})" if holder else ""
+        hint = (
+            f"Embedded Qdrant at '{QDRANT_PATH}' is already open in another "
+            f"process{holder_note}. Only one process may use it at a time: stop "
+            "that process (e.g. `python -m app.retrieval.store --stop`, or stop "
+            "the API server) or point this run at its own store via "
+            "DOCINTEL_STORE__QDRANT_PATH, then retry."
+        )
+        raise EmbeddedStoreLocked(hint) from error
+    try:
+        _INSTANCE_LOCK_PATH.write_text(str(os.getpid()), encoding="utf-8")
+    except OSError:
+        pass
+    _instance_lock = lock
+    return lock
+
+
+def _release_instance_lock() -> None:
+    global _instance_lock
+    lock = _instance_lock
+    if lock is None:
+        return
+    _instance_lock = None
+    try:
+        if _instance_holder() == os.getpid():
+            try:
+                _INSTANCE_LOCK_PATH.write_text("", encoding="utf-8")
+            except OSError:
+                pass
+        lock.release()
+    except Exception:
+        pass
+
+
 def get_client() -> QdrantClient:
     global _client
     # Fast path: already created (no lock needed once the instance exists).
@@ -212,7 +291,14 @@ def get_client() -> QdrantClient:
         if QDRANT_URL:
             _client = QdrantClient(url=QDRANT_URL)
         else:
-            _client = _open_embedded()
+            # Take the lifetime lock BEFORE opening so a second process cannot
+            # race into the folder and reset the collection under this one.
+            _acquire_instance_lock()
+            try:
+                _client = _open_embedded()
+            except BaseException:
+                _release_instance_lock()
+                raise
             _write_marker()
 
         atexit.register(_close)
@@ -230,6 +316,7 @@ def _close() -> None:
     global _client
     with _client_lock:
         if _client is None:
+            _release_instance_lock()
             return
         if not QDRANT_URL and _read_marker_pid() == os.getpid():
             try:
@@ -238,11 +325,13 @@ def _close() -> None:
                 pass
         _client.close()
         _client = None
+        _release_instance_lock()
 
 
 def status() -> dict:
     """Diagnostic: whether the embedded store is locked and by whom."""
     holder = _holder_pid()
+    instance_holder = _instance_holder()
     return {
         "mode": "server" if QDRANT_URL else "embedded",
         "url": QDRANT_URL or None,
@@ -250,6 +339,7 @@ def status() -> dict:
         "locked": holder is not None,
         "holder_pid": holder,
         "holder_alive": _pid_alive(holder) if holder else False,
+        "instance_lock_held_by": instance_holder,
     }
 
 

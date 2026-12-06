@@ -63,8 +63,6 @@ WATCH_POLL_SECONDS = settings.ingestion.watch_poll_seconds
 CONTENT_MAX_BYTES = settings.ingestion.content_max_bytes
 
 # Embeddings
-EMBEDDING_MODEL = settings.embeddings.model_name
-EMBEDDING_PROVIDER = settings.embeddings.provider
 OPENROUTER_BASE_URL = settings.embeddings.openrouter_base_url
 OPENROUTER_EMBEDDING_MODEL = settings.embeddings.openrouter_model
 EMBEDDING_DIM = settings.embeddings.dim
@@ -95,12 +93,12 @@ FETCH_MIN_EXTRA = settings.retrieval.fetch_min_extra
 REFERENCE_PENALTY = settings.retrieval.reference_penalty
 SECTION_CHUNKS_LIMIT = settings.retrieval.section_chunks_limit
 TABLE_LOOKUP_LIMIT = settings.retrieval.table_lookup_limit
+KEYWORD_SEARCH_LIMIT = settings.retrieval.keyword_search_limit
 REFERENCE_MIN_TEXT = settings.retrieval.reference_min_text
 REFERENCE_DENSITY_WINDOW = settings.retrieval.reference_density_window
 REFERENCE_DENSITY_THRESHOLD = settings.retrieval.reference_density_threshold
 
 # Models & generation
-DEFAULT_MODEL = settings.models.default_model
 OPENROUTER_GENERATION_MODELS = settings.models.openrouter_generation_models
 OPENROUTER_UTILITY_MODELS = settings.models.openrouter_utility_models
 OPENROUTER_VISION_MODELS = settings.images.vision_models
@@ -125,19 +123,14 @@ SCORE_THRESHOLD = settings.graph.score_threshold
 ROUTE_MAX_QUERIES = settings.graph.route_max_queries
 TABLE_MAX_ROWS = settings.graph.table_max_rows
 TABLE_MAX_CHARS = settings.graph.table_max_chars
-TABLE_TOOL_MAX_TABLES = settings.graph.table_tool_max_tables
-TABLE_TOOL_CONTEXT_CHARS = settings.graph.table_tool_context_chars
 TOOL_LOOP_MAX_ROUNDS = settings.graph.tool_loop_max_rounds
 TOOL_RESULT_MAX_CHARS = settings.graph.tool_result_max_chars
 INSIGHT_TOOL_MAX_CHARS = settings.graph.insight_tool_max_chars
-IMAGE_MAX_ENTRIES = settings.graph.image_max_entries
 
 # Capabilities
 CARD_SINGLE_PASS_CHARS = settings.cards.single_pass_chars
 CARD_MAX_KEYWORDS = settings.cards.max_keywords
 CACHE_HASH_LEN = settings.cards.cache_hash_len
-INSIGHT_SINGLE_PASS_CHARS = settings.insights.single_pass_chars
-INSIGHT_MAP_GROUP_CHARS = settings.insights.map_group_chars
 WORKSPACE_MAX_FILES = settings.workspace.max_files
 
 # App state & sessions

@@ -62,6 +62,46 @@ def update_current_span(*, input: Any = None, output: Any = None, **metadata: An
         pass
 
 
+class _NoopSpan:
+    """Stand-in for a Langfuse span when tracing is off or unavailable.
+
+    Yields a real object (never ``None``) so callers can keep using
+    ``span.update(...)`` unconditionally without crashing the tool loop.
+    """
+
+    def update(self, *_args: Any, **_kwargs: Any) -> None:
+        return None
+
+
+@contextlib.contextmanager
+def _noop_span():
+    yield _NoopSpan()
+
+
+def tool_span(name: str, args: Any):
+    """Context manager recording one tool call as a Langfuse child span.
+
+    Usage:
+        with tool_span(name, args) as span:
+            output = handler(...)
+            span.update(output=output)
+
+    Always yields an object exposing ``update(...)``; when tracing is disabled
+    or the SDK fails, it is a no-op stand-in rather than ``None``, so a tool
+    call behaves exactly as if Langfuse were not installed.
+    """
+    if not TRACING_ENABLED:
+        return _noop_span()
+    try:
+        from langfuse import get_client
+
+        return get_client().start_as_current_observation(
+            name=name, as_type="tool", input=args
+        )
+    except Exception:
+        return _noop_span()
+
+
 def set_trace_io(*, input: Any = None, output: Any = None) -> None:
     """Set the top-level input/output shown for the whole trace."""
     if not TRACING_ENABLED:

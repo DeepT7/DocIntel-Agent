@@ -186,25 +186,3 @@ def get_insight(scope: str, rel_path: str) -> dict | None:
     if abs_path.exists() and cached.get("file_hash") == file_hash(abs_path):
         return {**cached, "stale": False}
     return {**cached, "stale": True}
-
-
-def list_insights(scope: str) -> list[dict]:
-    """Which files in the scope already have a (fresh or stale) insight."""
-    from app.capabilities.sources import list_sources
-
-    root = normalize_root(scope)
-    output = []
-    for item in list_sources(scope):
-        cached = _load_cache(root, item["path"])
-        if cached:
-            abs_path = Path(root) / item["path"]
-            stale = not abs_path.exists() or cached.get("file_hash") != file_hash(abs_path)
-            output.append(
-                {
-                    "path": item["path"],
-                    "title": item["title"],
-                    "updated_at": cached.get("updated_at"),
-                    "stale": stale,
-                }
-            )
-    return output

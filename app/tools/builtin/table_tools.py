@@ -8,8 +8,6 @@ Split of responsibilities:
   ``hydrate_table_stubs``       — append raw rows to retrieved stubs inline.
   ``table_chunk_from_raw``      — raw table -> ``RetrievedChunk`` shaped dict.
   ``available_tables``          — Document Card table manifest.
-  ``request_table_ids``         — legacy utility-model selector (kept for the
-                                  pre-answer ``_fetch_requested_tables`` path).
 
 *Agent tool* (the LLM calls this when context is truncated or a table is missing):
   ``read_raw_table(asset_id, row_keyword, limit)`` — registered via
@@ -29,18 +27,12 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from app.core.config import (
-    MAX_TOKENS,
-    OPENROUTER_UTILITY_MODELS,
     TABLE_MAX_CHARS,
     TABLE_MAX_ROWS,
-    TABLE_TOOL_CONTEXT_CHARS,
-    TABLE_TOOL_MAX_TABLES,
 )
-from app.core.prompts import build_table_tool_prompt
 from app.core.scope import normalize_root
 from app.ingestion.extract import table_markdown
 from app.ingestion import raw_assets
-from app.reasoning.generation import _generate
 from app.tools.base import ToolContext
 from app.tools.registry import register_tool
 
@@ -55,7 +47,6 @@ _TABLE_ID_RE = re.compile(r"[0-9a-f]{32}_[A-Za-z0-9.\-]+_t\d+")
 
 # The default inline row budget: tables up to this size are hydrated fully and
 # need no tool call. Larger tables keep their first rows plus a tool hint.
-INLINE_TABLE_ROW_LIMIT = TABLE_MAX_ROWS
 
 
 # --------------------------------------------------------------------------- #
@@ -285,96 +276,6 @@ def available_tables(scope: str | None, paths: list[str] | None = None) -> list[
     return tables
 
 
-def _table_manifest_text(tables: list[dict]) -> str:
-    lines = []
-    for table in tables:
-        columns = ", ".join(str(cell) for cell in table.get("headers") or [])
-        number = table.get("table_number") or "?"
-        lines.append(
-            f"- {table.get('table_id')} | Table {number} | "
-            f"{table.get('caption') or '(no caption)'} | "
-            f"columns: {columns or '(unknown)'} | "
-            f"rows: {table.get('row_count', 0)} | "
-            f"{table.get('path') or table.get('file_name') or ''}"
-        )
-    return "\n".join(lines)
-
-
-def request_table_ids(
-    query: str,
-    context: str,
-    tables: list[dict],
-    *,
-    max_tables: int = TABLE_TOOL_MAX_TABLES,
-) -> list[str]:
-    """Ask the utility model which raw tables to fetch (bounded, fail-open)."""
-    if not query.strip() or not tables:
-        return []
-    valid = {str(table.get("table_id")) for table in tables if table.get("table_id")}
-    prompt = build_table_tool_prompt(
-        query,
-        context[:TABLE_TOOL_CONTEXT_CHARS],
-        _table_manifest_text(tables),
-        max_tables,
-    )
-    try:
-        raw = _generate(
-            prompt,
-            models=OPENROUTER_UTILITY_MODELS,
-            max_tokens=MAX_TOKENS["table_tool"],
-        )
-    except Exception as error:  # fail-open: answer from the hydrated context
-        print(f"request_table_ids failed, skipping: {error}")
-        return []
-
-    match = re.search(r"\{.*\}", raw, re.DOTALL)
-    if not match:
-        return []
-    try:
-        data = json.loads(match.group(0))
-    except json.JSONDecodeError:
-        return []
-    ids = data.get("table_ids") if isinstance(data, dict) else None
-    if not isinstance(ids, list):
-        return []
-    selected: list[str] = []
-    for item in ids:
-        table_id = str(item).strip()
-        if table_id in valid and table_id not in selected:
-            selected.append(table_id)
-        if len(selected) >= max_tables:
-            break
-    return selected
-
-
-# --------------------------------------------------------------------------- #
-# Agent tool: read_raw_table(asset_id, row_keyword, limit)
-# --------------------------------------------------------------------------- #
-class ReadRawTableArgs(BaseModel):
-    """Arguments for ``read_raw_table``.
-
-    ``asset_id`` is the deterministic table id shown in a table stub/caption
-    (``<file_id>_<section>_t<n>``). ``row_keyword`` optionally narrows the rows
-    (case-insensitive substring over the whole row) — use it when only a few
-    rows matter. ``limit`` caps how many body rows come back.
-    """
-
-    asset_id: str = Field(
-        ...,
-        description="Raw table id from a table stub or caption (e.g. '<32-hex>_s1_t0').",
-    )
-    row_keyword: str | None = Field(
-        default=None,
-        description="Case-insensitive substring to keep only matching body rows.",
-    )
-    limit: int = Field(
-        default=50,
-        ge=1,
-        le=500,
-        description="Maximum body rows to return (header excluded).",
-    )
-
-
 def _format_raw_table(
     raw: dict, *, row_keyword: str | None, limit: int
 ) -> dict:
@@ -421,6 +322,18 @@ def _format_raw_table(
         result["content"] = raw.get("content")
         result["markdown"] = str(raw.get("content"))
     return result
+
+
+class ReadRawTableArgs(BaseModel):
+    """Arguments for the ``read_raw_table`` tool."""
+
+    asset_id: str = Field(description="Table asset id from the table manifest.")
+    row_keyword: str = Field(
+        default="", description="Optional substring that keeps matching rows."
+    )
+    limit: int = Field(
+        default=TABLE_MAX_ROWS, ge=1, description="Maximum rows to return."
+    )
 
 
 @register_tool(

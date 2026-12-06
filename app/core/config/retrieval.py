@@ -19,6 +19,12 @@ class RetrievalSettings(ConfigGroup):
     # Max table_stub chunks fetched by an explicit "Table N" reference.
     table_lookup_limit: int = 8
 
+    # ``search_text`` tool: max literal-match chunks returned per call.
+    keyword_search_limit: int = 8
+    # How many chunks to scan per returned hit before declaring truncation
+    # (scroll is O(scope) in Python; keep the budget bounded).
+    keyword_scan_factor: int = 50
+
     # Citation-density heuristic for detecting bibliography-like sections.
     reference_min_text: int = 200
     reference_density_window: int = 500

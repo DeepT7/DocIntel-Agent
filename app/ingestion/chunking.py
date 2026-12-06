@@ -223,8 +223,13 @@ def _chunk_record(
     part: str,
     seq: int,
     extra: dict | None = None,
+    page: int | None = None,
 ) -> dict:
-    """One embedded chunk, prefixed with a contextual header."""
+    """One embedded chunk, prefixed with a contextual header.
+
+    ``page`` is the 1-indexed start page (PDF) or slide (PPTX) of the chunk. A
+    chunk that spans a page break records only its starting page.
+    """
     section_titles = list(section.get("titles") or [])
     section_depths = list(section.get("depths") or [])
     section_numbers = list(section.get("numbers") or [])
@@ -262,6 +267,8 @@ def _chunk_record(
         "char_count": len(text),
         "text": text,
     }
+    if page is not None:
+        record["page"] = page
     if extra:
         record.update(extra)
     return record
@@ -331,6 +338,7 @@ def build_chunks_for_file(root: Path, path: Path, assets_dir: Path | None = None
         "depth": 1,
     }
     body: list[str] = []
+    body_page: int | None = None
     tables_manifest: list[dict] = []
     table_index = 0
     pic_index = 0
@@ -358,9 +366,11 @@ def build_chunks_for_file(root: Path, path: Path, assets_dir: Path | None = None
         return " > ".join(header_titles)
 
     def emit_body() -> None:
-        nonlocal seq, body
+        nonlocal seq, body, body_page
         text = "\n\n".join(body).strip()
+        page = body_page
         body = []
+        body_page = None
         if not text:
             return
         section = section_info("text")
@@ -369,7 +379,7 @@ def build_chunks_for_file(root: Path, path: Path, assets_dir: Path | None = None
             chunks.append(
                 _chunk_record(
                     file_id, root_str, rel_path, file_name, title,
-                    section, part, seq,
+                    section, part, seq, page=page,
                 )
             )
 
@@ -379,6 +389,8 @@ def build_chunks_for_file(root: Path, path: Path, assets_dir: Path | None = None
             node, top_count = _section_for_heading(stack, block, used_ids, top_count)
             stack.append(node)
         elif block["type"] in ("text", "picture"):
+            if not body:
+                body_page = block.get("page")
             body.append(block["text"])
         elif block["type"] == "table":
             emit_body()
@@ -428,6 +440,7 @@ def build_chunks_for_file(root: Path, path: Path, assets_dir: Path | None = None
                     "content": block.get("content") or "",
                     "row_count": row_count,
                     "col_count": len(headers),
+                    "page": block.get("page"),
                 }
             )
             extra = {
@@ -442,7 +455,7 @@ def build_chunks_for_file(root: Path, path: Path, assets_dir: Path | None = None
             chunks.append(
                 _chunk_record(
                     file_id, root_str, rel_path, file_name, title,
-                    section, part, seq, extra,
+                    section, part, seq, extra, page=block.get("page"),
                 )
             )
             body.append(f"[Ref Table: {table_id} - {caption}]")
@@ -472,6 +485,9 @@ def build_chunks_for_file(root: Path, path: Path, assets_dir: Path | None = None
         image_path = image.get("path") or image.get("image_path") or ""
         caption = image.get("caption") or ""
         image_id = image_id_for(file_id, "s0", pic_index)
+        page = image.get("page")
+        if page is None:
+            page = image.get("slide")
         seq += 1
         part = _image_stub_text(caption)
         extra = {
@@ -483,7 +499,7 @@ def build_chunks_for_file(root: Path, path: Path, assets_dir: Path | None = None
         chunks.append(
             _chunk_record(
                 file_id, root_str, rel_path, file_name, title,
-                overview_section, part, seq, extra,
+                overview_section, part, seq, extra, page=page,
             )
         )
         body.append(f"[Ref Image: {image_id} - {caption or image_id}]")

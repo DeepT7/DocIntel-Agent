@@ -45,7 +45,7 @@ def env_str(*names: str, default: str = "") -> str:
     """First non-empty value among ``names`` in the environment, else ``default``.
 
     Used to keep the legacy unprefixed env names (``QDRANT_URL``,
-    ``EMBEDDING_PROVIDER``, ``OPENROUTER_*``) working alongside the new nested
+    ``OPENROUTER_*``, ``TAVILY_API_KEY``) working alongside the new nested
     ``DOCINTEL_*`` scheme. A value supplied through the new scheme still wins,
     because it is applied by the settings source, not by the default factory.
     """

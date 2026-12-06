@@ -99,12 +99,71 @@ def _remove_insights(root: Path, deleted: list[str]) -> None:
         print(f"warning: could not remove cached insights: {error}")
 
 
-def _maybe_prune_cache(client, stats: dict) -> None:
-    """Threshold-based cleanup: only when the cache has grown well past the index."""
+def _prune_cache_after_heal(client, stats: dict) -> None:
+    """Threshold-based cache cleanup, skipped when a heal wrote nothing.
+
+    Normally the cache is pruned once it has grown well past the live index.
+    But when self-heal found an empty store, pruning before the points are back
+    would treat the whole embedding cache as dead and delete it — destroying the
+    very vectors the heal depends on.
+    """
+    if stats.get("self_healed") and not stats.get("chunks_reindexed"):
+        stats["cache_prune_skipped"] = "self_heal_incomplete"
+        return
     live_count = client.count(collection_name=QDRANT_COLLECTION).count
     cached_count = cache_line_count()
     if cached_count > live_count * CACHE_PRUNE_RATIO + CACHE_PRUNE_MIN_EXTRA:
         stats["cache_pruned"] = prune_cache()["removed"]
+
+
+def _self_heal_reason(client, rows: dict, changed: list[str]) -> str | None:
+    """Why a "nothing changed" diff actually lost vectors, or None.
+
+    The file-state cache says "indexed", but that is only a claim about the past.
+    Embedded Qdrant can be reset or deleted underneath it (a second process, a
+    wiped folder), and a mounted filesystem may ignore the advisory lock. The
+    physical point count is the only truth, so compare it with what the cache
+    says we wrote:
+
+    * the collection is empty while the cache claims indexed files -> rebuild all;
+    * it holds fewer points than those files' ``chunk_count`` sum -> the cache
+      is right and the store lost data -> rebuild the affected files.
+
+    Returns a human-readable reason (for the stats) when a full re-index is
+    needed. This costs one ``count`` plus the already-loaded rows, and the
+    embeddings are reused from the cache, so healing is free.
+    """
+    if not changed:
+        cache_looks_indexed = False
+        expected_points = 0
+        stale_files: list[str] = []
+        for rel_path, row in rows.items():
+            if row.get("status") != "indexed":
+                continue
+            cache_looks_indexed = True
+            expected_points += int(row.get("chunk_count") or 0)
+            stale_files.append(rel_path)
+        if not cache_looks_indexed:
+            return None
+    else:
+        # Some real changes are pending; still count the store to catch a store
+        # that is far smaller than the cache claims (partial data loss).
+        expected_points = sum(
+            int(row.get("chunk_count") or 0)
+            for row in rows.values()
+            if row.get("status") == "indexed"
+        )
+
+    live = client.count(collection_name=QDRANT_COLLECTION).count
+    if live == 0 and expected_points > 0:
+        return f"store is empty but cache expects {expected_points} points"
+    if live < expected_points:
+        missing = expected_points - live
+        return (
+            f"store has {live} of {expected_points} expected points "
+            f"({missing} missing)"
+        )
+    return None
 
 
 @_serialized
@@ -116,17 +175,29 @@ def sync_folder(root: Path = DOCS_DIR, reset: bool = False, auto_prune: bool = T
     root = _resolve_root(root)
     scope = normalize_root(root)
     client = get_client()
-    recreated = _ensure_collection(client, reset=reset)
-
     cache = get_cache()
-    if reset or recreated:
-        # The whole collection was rebuilt, so every cached row is meaningless.
+
+    if reset:
+        # Order matters: drop the "indexed" claims BEFORE the points they point
+        # at. If the process dies after deleting the collection but before the
+        # cache is cleared, the next sync would trust stale "indexed" rows,
+        # compute changed=0 and leave an empty store forever.
         cache.clear()
+
+    recreated = _ensure_collection(client, reset=reset)
 
     # Mechanism 1: metadata only (no file contents are opened here).
     files = snapshot(root)
     cached = cache.rows(scope)
     diff = cache.diff(scope, files, INDEX_VERSION, force=reset or recreated)
+
+    # Self-heal: the physical store is the source of truth. An empty or shrunken
+    # collection means the cache's "indexed" claim is a lie (deleted/reset under
+    # us); force a rebuild so the vectors come back from the embedding cache.
+    heal_reason = _self_heal_reason(client, cached, diff.changed)
+    if heal_reason and not (reset or recreated):
+        print(f"sync: store out of sync with the index cache, re-indexing ({heal_reason})")
+        diff = cache.diff(scope, files, INDEX_VERSION, force=True)
 
     # Mechanism 2: the hash confirms which "maybe changed" files really changed.
     hashes, changed = _classify_changes(cache, scope, cached, files, diff)
@@ -176,6 +247,8 @@ def sync_folder(root: Path = DOCS_DIR, reset: bool = False, auto_prune: bool = T
         "outlines": stats_cards,
         "failed": failed,
     }
+    if heal_reason and not (reset or recreated):
+        stats["self_healed"] = heal_reason
 
     cache.set_scope_state(
         scope,
@@ -185,5 +258,5 @@ def sync_folder(root: Path = DOCS_DIR, reset: bool = False, auto_prune: bool = T
     )
 
     if auto_prune:
-        _maybe_prune_cache(client, stats)
+        _prune_cache_after_heal(client, stats)
     return stats

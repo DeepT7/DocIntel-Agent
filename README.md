@@ -41,24 +41,24 @@ data/docs (PDF/DOCX/PPTX/HTML/MD/TXT)  →  canonical Markdown  →  blocks  →
   files are re-chunked.
 - **Document cards & outlines** — one cached card per file (title, summary, keywords,
   canonical section tree) so chat can resolve document/section references.
-- **Hybrid retrieval** — dense vector search (Qdrant) fused with a BM25 keyword
-  signal (0.7 semantic / 0.3 keyword).
+- **Hybrid retrieval** — dense vector search fused with a sparse BM25 vector
+  (native Qdrant RRF), then a cosine score gate.
 - **Web-search tool** — the answer model can call a Tavily-backed `web_search`
   tool when the documents do not cover the question (off unless `allow_external`).
 - **Deterministic score gate** — retrieval keeps only chunks above a cosine
   threshold, with no extra LLM grading call.
 - **Multi-turn conversation** — the CLI keeps chat history and a `condense` node
-  rewrites each follow-up into a standalone question before retrieval, so pronouns
-  and elided references resolve against earlier turns. Single-turn use skips the
-  rewrite entirely (no extra latency or API cost).
+  rewrites each `followup`-intent turn into a standalone question before retrieval
+  (plain `question` turns never enter `condense`), so pronouns and elided
+  references resolve against earlier turns.
 - **Evaluation harness** — `hit@k`, `recall@k`, `precision@k`, `MRR@k` over a
   49-question gold set, with caching and per-category / per-difficulty breakdowns.
 - **Answer-level evaluation** — an LLM-as-judge scores faithfulness, answer relevance,
-  and citation accuracy of the generated answers, using a judge model distinct from the
-  generation chain to reduce self-preference bias.
+  and citation accuracy of the generated answers. The judge is `OPENROUTER_UTILITY_MODELS[0]`.
 - **Optional Langfuse tracing** — opt-in, no-op when keys are absent.
-- **Provider-agnostic** — Gemini (`google-genai`) or OpenRouter for embeddings and
-  answer generation, selectable via environment variables.
+- **OpenRouter-backed** — embeddings (`OPENROUTER_EMBEDDING_MODEL`) and answer
+  generation (multi-model fallback chain with `require_parameters`, so only
+  tool-capable endpoints are routed to).
 
 ---
 
@@ -69,8 +69,8 @@ data/docs (PDF/DOCX/PPTX/HTML/MD/TXT)  →  canonical Markdown  →  blocks  →
 ├── app/
 │   ├── core/
 │   │   ├── config/            # typed settings (pydantic-settings), one file per group
-│   │   ├── models.py          # TypedDicts for chunks, embeddings, retrieval, RAG state
-│   │   ├── prompts.py         # prompt templates
+│   │   ├── models.py          # TypedDicts for chunks, answer results, RAG state
+│   │   ├── prompts/           # prompt templates (incl. tool prompts)
 │   │   ├── sections.py        # section-tree helpers
 │   │   └── tracing.py         # optional Langfuse helpers (no-op when disabled)
 │   ├── ingestion/
@@ -78,22 +78,24 @@ data/docs (PDF/DOCX/PPTX/HTML/MD/TXT)  →  canonical Markdown  →  blocks  →
 │   │   ├── assets.py          # smart visual-asset extraction + filtering
 │   │   ├── chunking.py        # blocks -> section-aware chunks
 │   │   ├── identity.py        # stable file/chunk ids + content hashes
+│   │   ├── raw_assets.py      # raw table/image store (stubs + pointer payloads)
 │   │   ├── qdrant_index.py    # collection schema, embed+upsert, cache prune
 │   │   ├── sync.py            # metadata-first incremental folder sync
 │   │   └── folder.py          # CLI / public ingestion entry point
 │   ├── indexing/
 │   │   ├── scanner.py         # metadata-only folder scan
-│   │   ├── metadata.py        # SQLite file-state cache (schema incl. embedding_cache)
+│   │   ├── metadata.py        # SQLite file-state cache (file hash/size/mtime)
 │   │   ├── watcher.py         # real-time folder watcher (polling fallback)
 │   │   ├── worker.py          # debounced background index queue
 │   │   ├── pipeline.py        # watcher batch -> index writer
 │   │   ├── manager.py         # per-scope watcher/indexer lifecycle
+│   │   ├── maintenance.py     # per-scope prune (TTL, cleanup)
 │   │   └── content.py         # on-demand raw file reads
 │   ├── retrieval/
-│   │   ├── embeddings.py      # provider-agnostic embedding client
+│   │   ├── embeddings.py      # OpenRouter embedding client (batch + retry)
 │   │   ├── embedding_cache_store.py # SQLite embedding cache (text hash -> vector)
-│   │   ├── store.py           # embedded/local Qdrant client
-│   │   └── retrieve.py        # vector_search + hybrid_search
+│   │   ├── store.py           # Qdrant client + single-process lock (`--stop`)
+│   │   └── retrieve.py        # dense_search + vector_search (RRF hybrid)
 │   ├── reasoning/
 │   │   ├── answer.py          # prompt building, generation, follow-up condensing
 │   │   └── rag_graph.py       # LangGraph pipeline + interactive Rich CLI
@@ -134,20 +136,18 @@ Create a `.env` in the project root. Only the keys for the providers you use are
 
 | Variable | Purpose | Default |
 | --- | --- | --- |
-| `GEMINI_API_KEY` / `API_KEY` | Gemini embeddings (when `EMBEDDING_PROVIDER=gemini`) | — |
 | `TAVILY_API_KEY` | Tavily web search backing the `web_search` tool | — |
 | `OPENROUTER_API_KEY` | OpenRouter embeddings + generation | — |
-| `EMBEDDING_PROVIDER` | `gemini` or `openrouter` | `openrouter` |
-| `OPENROUTER_EMBEDDING_MODEL` | Embedding model on OpenRouter | `google/gemini-embedding-2` |
-| `OPENROUTER_GENERATION_MODELS` | Comma-separated fallback chain, tried in order | Nemotron / Ling free models |
+| `OPENROUTER_EMBEDDING_MODEL` | Embedding model on OpenRouter | `qwen/qwen3-embedding-8b` |
+| `OPENROUTER_GENERATION_MODELS` | Comma-separated fallback chain, tried in order | `z-ai/glm-4.7-flash`, `deepseek/deepseek-v4.1-flash`, `qwen/qwen3-30b-a3b-instruct-2507` |
 | `LANGFUSE_PUBLIC_KEY` | Enables tracing when set (with secret key) | — |
 | `LANGFUSE_SECRET_KEY` | Enables tracing when set (with public key) | — |
 | `LANGFUSE_BASE_URL` | Langfuse host (self-hosted / cloud region) | SDK default |
 | `LANGFUSE_TRACING_ENABLED` | Set to `false` to force tracing off | `true` |
 
-> **Important:** corpus embeddings and query embeddings must use the *same* provider
-> and model. The embedding cache is scoped by model string, so switching providers
-> triggers a full re-embed rather than mixing vector spaces.
+> **Important:** corpus embeddings and query embeddings must use the *same* model.
+> The embedding cache is scoped by model string, so changing
+> `OPENROUTER_EMBEDDING_MODEL` triggers a re-embed rather than mixing vector spaces.
 
 ### Pipeline constants
 
@@ -183,9 +183,9 @@ Key groups (see each file for the full list and defaults):
   history windows
 - `websearch.py`: `tavily_api_key`, `search_depth` (`basic`), `max_results` (5),
   `result_max_chars`, `timeout`
-- `graph.py`: reasoning-graph caps and gates (`max_section_docs`,
-  `max_section_chunks`, `score_threshold`, ...)
-- `capabilities.py`, `state.py`: card/insight/workspace budgets and session limits
+- `graph.py`: reasoning-graph caps and gates (`max_section_chunks`,
+  `score_threshold`, `tool_loop_max_rounds`, ...)
+- `capabilities.py`, `state.py`: card budgets, file-list cap, session limits
 
 The old flat imports (`from app.core.config import DEFAULT_TOP_K`) still work
 through a compatibility facade in `config/__init__.py`; prefer `settings.*`.
@@ -206,8 +206,8 @@ Run every stage from the repository root so the `app` package imports resolve.
 > `python -m app.retrieval.store --stop`, then retry. For genuine concurrent
 > access, run a Qdrant server and set `QDRANT_URL` (embedded mode is bypassed).
 >
-> See [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md) for the full write-up of the
-> "Storage folder is already accessed" error.
+> The single-process lock is enforced by `app/retrieval/store.py`; the error
+> message names the holding pid.
 
 ### 1. Ingest and index
 
@@ -227,13 +227,6 @@ Use `--reset` to rebuild the collection from scratch. Cached embeddings that the
 index no longer references are pruned automatically at the end of a sync, once the
 cache has grown past `live_points * 1.5 + 200` rows.
 
-Older builds kept that cache in `data/index/embeddings_cache.jsonl`. It is imported
-once — idempotently — with:
-
-```bash
-python -m app.scripts.migrate_embedding_cache          # add --delete-jsonl to remove the old file
-```
-
 Visual assets are extracted automatically for each changed PDF/DOCX/PPTX and
 stored under `data/index/assets/<file_id>/`. To run only that stage:
 
@@ -249,8 +242,8 @@ python -m app.reasoning.rag_graph        # interactive Rich CLI
 
 The CLI renders the answer as Markdown and prints a source table with title,
 section, and URL. It keeps **conversation history**, so follow-up questions work:
-each follow-up is condensed into a standalone query before retrieval, and when
-that rewrite changes the query the CLI prints it as `↳ Truy vấn độc lập:`.
+each `followup`-intent turn is condensed into a standalone query before retrieval,
+and when that rewrite changes the query the CLI prints it as `↳ Standalone query:`.
 
 | Command | Effect |
 | --- | --- |
@@ -268,10 +261,9 @@ Two per-question options are exposed on every surface; both default to **off**:
 | **Web search** | `allow_external` | Lets the answer model call the Tavily `web_search` tool when the documents are not enough. Off keeps answers strictly local. |
 | **Think** | `thinking` | Let the answer model reason before answering. Slower and more expensive, but better on multi-step/comparison questions. Router/condense helpers stay non-thinking. |
 
-In the web UI, the **Tools ▾** button (left of the send arrow) opens a menu with
-**Web search** and **Think**. The button label shows the active modes
-(`Web + Think`), and the choice is remembered in `localStorage` and sent with
-each request:
+In the web UI, two mode chips (**Web search**, **Think**) sit in the composer bar
+left of the send arrow. Each lights up when active, and the choice is remembered
+in `localStorage` and sent with each request:
 
 ```bash
 curl -X POST http://127.0.0.1:8756/api/ask \
@@ -322,12 +314,12 @@ missing entries. The aggregated report is written to `output/answer_eval/report.
 
 | Node | Role |
 | --- | --- |
-| `classify` | Routes to `chat`, `workspace`, `followup` or `question` |
+| `classify` | Routes to `chat`, `followup` or `question` |
 | `condense` | Rewrites a follow-up into a standalone query using `chat_history` (no-op without history) |
-| `retrieve` | `hybrid_search` over Qdrant, top-k, then drops chunks below `SCORE_THRESHOLD` (locked/section chunks always kept) |
-| `answer` | Generates the answer, with a bounded tool loop (`read_raw_table`, and `web_search` when `allow_external`) |
+| `retrieve` | `vector_search` over Qdrant (dense + sparse BM25 fused by RRF), top-k, then drops chunks below `SCORE_THRESHOLD`; explicit `Table N` hits are always kept |
+| `answer` | Generates the answer, with a bounded tool loop over `read_section`/`list_sections`, `read_raw_table`, `list_images`/`inspect_image`, `get_document_insight`, plus `web_search` when `allow_external` |
 
-Routing: `classify → chat | workspace | (condense) → retrieve → answer`.
+Routing: `classify → chat | (condense) → retrieve → answer`.
 
 Every node is wrapped in an optional Langfuse span; when tracing is off the helpers
 are no-ops.
@@ -336,12 +328,13 @@ are no-ops.
 
 ## Retrieval
 
-- `vector_search(query, top_k)` — cosine similarity via Qdrant `query_points`.
-- `hybrid_search(query, top_k)` — dense candidates (2× top-k, min 10) fused with
-  normalized BM25 scores using `0.7 * semantic + 0.3 * keyword`. The BM25 index is
-  built lazily in memory from the stored payloads.
+- `dense_search(query, top_k)` — pure semantic search via Qdrant `query_points`.
+- `vector_search(query, top_k)` — native hybrid: dense + sparse BM25 prefetch fused
+  with Qdrant RRF inside one query. The dense cosine is fetched separately to keep a
+  calibrated `semantic_score` for the relevance gate. The `retrieve` node calls this.
 
-Latest benchmark (`output/eval_report.json`, 49 questions):
+Last measured benchmark (`python -m app.evaluation.run_eval`, 49 questions; the
+report is regenerated into `output/eval_report.json`, not committed):
 
 | Retriever | hit@1 | recall@1 | hit@5 | recall@5 | hit@10 | MRR@10 | latency |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -395,13 +388,13 @@ and scores it with an LLM judge on three axes:
   strongly because chunks carry title/breadcrumb/heading prefixes, and the
   cross-encoder reordered near-miss sibling chunks above the gold section. The
   reranker was removed and the negative result kept as evidence. *Measure, don't assume.*
-- **Hybrid fusion is kept but not the default.** BM25 scores are normalised while
-  cosine similarity is not, so the `0.7 * semantic + 0.3 * keyword` blend
-  underperforms dense-only on this corpus. It remains as an evaluated alternative.
-- **Provider-agnostic embeddings/generation.** Corpus and query embeddings share the
-  same provider + model; the embedding cache is scoped by model string, so switching
-  providers re-embeds instead of mixing vector spaces. Generation uses a fallback
-  chain across providers/models for reliability.
+- **Hybrid fusion is kept but `dense_search` still wins on this corpus.** The
+  benchmark below compares the RRF hybrid against pure dense retrieval; hybrid is
+  kept as an evaluated alternative, not the default.
+- **Model-swappable embeddings.** Corpus and query embeddings share the same model;
+  the embedding cache is scoped by model string, so changing the model re-embeds
+  instead of mixing vector spaces. Generation uses an OpenRouter fallback chain of
+  tool-capable models (`require_parameters`) for reliability.
 
 ---
 

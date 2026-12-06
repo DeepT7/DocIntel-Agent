@@ -13,20 +13,18 @@ from .base import (
 )
 
 _DEFAULT_GENERATION_MODELS = (
-    "z-ai/glm-4.7-flash,"
-    "nvidia/nemotron-3-super-120b-a12b:free,"
-    "qwen/qwen3-30b-a3b-instruct-2507"
+    "deepseek/deepseek-v4.1-flash,"
+    "z-ai/glm-5.3-flash,"
 )
-_DEFAULT_UTILITY_MODELS = "qwen/qwen3-30b-a3b-instruct-2507"
+_DEFAULT_UTILITY_MODELS = "deepseek/deepseek-v4.1-flash"
 
 # Context window (input + output, in tokens) per model id. Only models whose
 # window differs from the conservative default need an entry. A model missing
 # from this table is assumed to be ``default_context_window`` so an unknown id
 # degrades to the safe side instead of overflowing silently.
 _DEFAULT_CONTEXT_WINDOWS = (
-    "z-ai/glm-4.7-flash=131072,"
-    "nvidia/nemotron-3-super-120b-a12b:free=131072,"
-    "qwen/qwen3-30b-a3b-instruct-2507=262144"
+    "deepseek/deepseek-v4.1-flash=1048576,"
+    "z-ai/glm-5.3-flash=200000,"
 )
 
 
@@ -58,10 +56,6 @@ def _parse_context_windows(value: object) -> dict[str, int]:
 
 
 class ModelSettings(ConfigGroup):
-    # Legacy alias; generation runs through the OpenRouter chains below. External
-    # web search no longer needs a Gemini model (it uses Tavily).
-    default_model: str = "gemini-3.5-flash"
-
     openrouter_base_url: str = OPENROUTER_BASE_URL
 
     # Fallback chain, tried in order (each entry is a model id).
@@ -129,7 +123,6 @@ class TokenSettings(ConfigGroup):
     condense: int = 128
     classify_intent: int = 8
     route: int = 600
-    table_tool: int = 200
     image_tool: int = 700
     document_card: int = 700
     insight_single: int = 900

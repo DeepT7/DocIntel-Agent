@@ -35,7 +35,6 @@ from app.ingestion.chunking import build_chunks_for_file
 from app.ingestion.identity import file_hash, file_id_for, point_id_for
 from app.ingestion.qdrant_index import (
     BATCH_SIZE,
-    CACHE_PATH,
     INDEX_LOCK,
     index_paths,
     index_paths_detailed,
@@ -45,7 +44,6 @@ from app.ingestion.sync import sync_folder
 
 __all__ = [
     "BATCH_SIZE",
-    "CACHE_PATH",
     "INDEX_LOCK",
     "build_chunks_for_file",
     "file_hash",

@@ -9,8 +9,11 @@ so the rest of the reasoning package does not care where an answer came from:
 Model cooldown/backoff lives here too; it is provider policy, not graph policy.
 """
 
+import json
 import os
+import re
 import time
+from dataclasses import dataclass
 
 import requests
 
@@ -111,11 +114,8 @@ def _generate_openrouter(
     payload = {
         "messages": messages,
         "max_tokens": max_tokens,
-        # Let OpenRouter route to another provider when the first one flakes.
-        "provider": {"allow_fallbacks": True},
-        # Thinking mode: let reasoning-capable models spend hidden tokens before
-        # answering. Off by default so a plain Q&A stays fast; ignored by models
-        # that lack reasoning support.
+        # Same routing contract as the tool call (no silent provider fallback).
+        "provider": {"allow_fallbacks": True, "require_parameters": True},
         "reasoning": {"enabled": bool(thinking)},
     }
 
@@ -199,6 +199,42 @@ def _tool_calls_from_choice(choice: dict) -> list[dict]:
     return [call for call in calls if isinstance(call, dict)]
 
 
+@dataclass
+class ToolLoopStats:
+    """Cross-round counters for one ``answer_node`` tool loop."""
+
+    text_tool_calls: int = 0
+
+
+def _text_tool_call(content: str) -> bool:
+    """True when a round put a tool call in ``content`` instead of ``tool_calls``.
+
+    Some OpenRouter endpoints do not advertise ``tools``; when the router
+    falls back to one of them the model renders the call with its prompt
+    template (``<tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value>``,
+    Hermes/Athene style, or an fenced ``{"tool": ...}`` object). That is not an
+    answer, so the loop must not accept it as final text.
+    """
+    text = (content or "").strip()
+    if not text:
+        return False
+    lowered = text.lower()
+    if "<tool_call>" in lowered or "<tool_calls" in lowered:
+        return True
+    if "tool_use" in lowered or "invoke name=" in lowered:
+        return True
+    fenced = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", text)
+    if fenced.startswith("{"):
+        try:
+            parsed = json.loads(fenced)
+        except ValueError:
+            return False
+        return isinstance(parsed, dict) and (
+            "tool_calls" in parsed or "tool" in parsed
+        )
+    return False
+
+
 def _generate_with_tools_openrouter(
     messages: list[dict],
     tools: list[dict],
@@ -233,7 +269,10 @@ def _generate_with_tools_openrouter(
     payload: dict = {
         "messages": messages,
         "max_tokens": max_tokens,
-        "provider": {"allow_fallbacks": True},
+        # Pin to endpoints that honour ``tools``: ``allow_fallbacks`` alone can
+        # silently route to a provider without function calling, which then
+        # renders tool calls as ``<tool_call>`` text in ``content``.
+        "provider": {"allow_fallbacks": True, "require_parameters": True},
         "reasoning": {"enabled": bool(thinking)},
         "tools": tools,
         "tool_choice": tool_choice or "auto",

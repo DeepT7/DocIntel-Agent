@@ -8,8 +8,6 @@ from app.core.config import (
     MAX_TOKENS,
     SECTION_EXPAND_MAX_CHUNKS,
     SECTION_EXPAND_PER_SECTION,
-    TABLE_TOOL_CONTEXT_CHARS,
-    TABLE_TOOL_MAX_TABLES,
     TOOL_LOOP_MAX_ROUNDS,
     TOOL_RESULT_MAX_CHARS,
 )
@@ -19,7 +17,11 @@ from app.core.scope import list_files
 from app.core.tracing import observe, update_current_span
 from app.reasoning.answering import generate_answer
 from app.reasoning.formatting import format_context
-from app.reasoning.generation import _generate_with_tools
+from app.reasoning.generation import (
+    ToolLoopStats,
+    _generate_with_tools,
+    _text_tool_call,
+)
 from app.reasoning.streaming import emit_status
 from app.retrieval.retrieve import section_chunks
 from app.tools import ToolContext
@@ -29,8 +31,6 @@ from app.tools.builtin.table_tools import (
     available_tables,
     extract_table_references,
     hydrate_table_stubs,
-    read_raw_table_tool,
-    request_table_ids,
     table_chunk_from_raw,
 )
 from app.tools.registry import execute_tool, get_openai_tools
@@ -105,62 +105,6 @@ def _expand_to_sections(
 
     return expanded[:max_chunks]
 
-
-def _fetch_requested_tables(
-    query: str,
-    sources: list[dict],
-    state: RAGState,
-) -> list[dict]:
-    """Bounded ``read_raw_table`` tool pass before answer generation.
-
-    Runs only when the turn already involves tables, so ordinary prose questions
-    pay no extra model call. The selector sees the Document Card table manifest
-    and the current (possibly truncated) context.
-    """
-    scope = state.get("scope")
-    if not scope:
-        return sources
-    paths = state.get("doc_paths") or list(
-        dict.fromkeys(source.get("path") for source in sources if source.get("path"))
-    )
-    tables = available_tables(scope, paths or None)
-    if not tables:
-        return sources
-    if not extract_table_references(query) and not any(
-        source.get("chunk_type") == "table_stub" for source in sources
-    ):
-        return sources
-
-    context = format_context(sources)[:TABLE_TOOL_CONTEXT_CHARS]
-    selected = request_table_ids(
-        query, context, tables, max_tables=TABLE_TOOL_MAX_TABLES
-    )
-    if not selected:
-        return sources
-
-    by_id = {table.get("table_id"): table for table in tables}
-    existing = {
-        source.get("asset_id") for source in sources if source.get("asset_id")
-    }
-    extra: list[dict] = []
-    for table_id in selected:
-        if table_id in existing:
-            continue
-        raw = read_raw_table_tool(table_id)
-        if not raw:
-            continue
-        meta = by_id.get(table_id) or {}
-        extra.append(
-            table_chunk_from_raw(
-                raw,
-                table_number=meta.get("table_number")
-                or raw.get("table_number")
-                or "",
-            )
-        )
-        existing.add(table_id)
-
-    return [*sources, *extra] if extra else sources
 
 def _external_sources(results: list[dict]) -> list[dict]:
     """Tavily results -> ExternalSource dicts (dedup by URL).
@@ -245,19 +189,18 @@ def _proactive_web_fallback(query: str) -> tuple[list[dict], list[dict]]:
 
 
 def _sources_for_answer(state: RAGState) -> list[dict]:
-    """Retrieved chunks -> section-expanded -> table/image-hydrated -> tool-expanded.
+    """Retrieved chunks -> section-expanded -> table/image-hydrated.
 
     Only images retrieval actually returned (source A) reach the context: their
     stubs already carry a real ``asset_id`` and caption. Images that were not
     retrieved are not listed here; the answer model can call ``list_images`` to
     discover them on demand (no per-turn prompt cost), then ``inspect_image``.
     """
-    query = state.get("standalone_query") or state["query"]
     chunks = state.get("retrieved_chunks", [])
     sources = _expand_to_sections(chunks, state.get("scope"))
     sources = hydrate_table_stubs(sources)
     sources = hydrate_image_stubs(sources)
-    return _fetch_requested_tables(query, sources, state)
+    return sources
 
 
 def _tool_context(state: RAGState) -> ToolContext:
@@ -379,6 +322,7 @@ def answer_node(state: RAGState) -> dict:
     answer = ""
     tool_calls_used = 0
     fallback = ""
+    stats = ToolLoopStats()
     if TOOL_LOOP_MAX_ROUNDS > 0:
         tools = _answer_tools(state)
         if tools:
@@ -401,8 +345,17 @@ def answer_node(state: RAGState) -> dict:
                     break
                 calls = result.get("tool_calls") or []
                 if not calls:
+                    content = str(result.get("content") or "").strip()
+                    if _text_tool_call(content):
+                        # A provider without native tool support rendered the
+                        # call as text. Not an answer: stop the loop and answer
+                        # through the plain-generation path instead.
+                        stats.text_tool_calls += 1
+                        fallback = "text tool call in content"
+                        print(f"answer_node: tool loop fallback ({fallback})")
+                        break
                     emit_status("Composing the answer…")
-                    answer = str(result.get("content") or "").strip()
+                    answer = content
                     break
                 messages.append(
                     {
@@ -433,6 +386,13 @@ def answer_node(state: RAGState) -> dict:
                             "content": output,
                         }
                     )
+            if fallback:
+                # The provider rejected the message chain (for example a
+                # request body too large after many tool results, or a tool
+                # call without its ``reasoning_details``). The role-based chain
+                # cannot be resumed, so keep the tool evidence as plain text in
+                # the legacy context and let the plain-generation path answer.
+                messages = None
             if not answer and not fallback:
                 # Rounds exhausted with pending tool calls: force a final answer.
                 emit_status("Composing the answer…")
@@ -450,11 +410,17 @@ def answer_node(state: RAGState) -> dict:
 
     if not answer:
         # Zero-tool path: no tools advertised, disabled, or the provider failed.
-        # It carries the same manifest, so a fallback turn can still list files.
+        # It carries the same manifest and any tool results already appended to
+        # ``context`` as ``[Tool result: ...]`` blocks, so the model can still
+        # answer from what the tools returned.
         emit_status("Drafting the answer from the context…")
+        base = format_context(sources)
+        fallback_context = (
+            f"{base}\n\n{context}" if base and context else (base or context)
+        )
         answer = generate_answer(
             query,
-            context,
+            fallback_context,
             thinking=thinking,
             available_documents=available_documents,
         )
@@ -464,6 +430,7 @@ def answer_node(state: RAGState) -> dict:
         answer_chars=len(answer),
         tool_calls=tool_calls_used,
         tool_fallback=fallback or None,
+        text_tool_calls=stats.text_tool_calls,
         external_fallback=proactive_web_used,
         available_documents=len(available_documents),
     )

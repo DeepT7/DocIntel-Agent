@@ -20,6 +20,8 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
+from app.core.tracing import tool_span
+
 from .base import ToolContext, ToolHandler, ToolSpec
 
 _REGISTRY: dict[str, ToolSpec] = {}
@@ -111,6 +113,14 @@ def _truncate(text: str, limit: int) -> str:
     return cut + _TRUNCATION_NOTE
 
 
+def _span_update(span: Any, **fields: Any) -> None:
+    """Best-effort span update; tracing must never break a tool call."""
+    try:
+        span.update(**fields)
+    except Exception:
+        pass
+
+
 def execute_tool(name: str, args_json: str | dict | None, ctx: ToolContext) -> str:
     """Validate arguments and run one tool, returning a bounded string.
 
@@ -160,40 +170,18 @@ def execute_tool(name: str, args_json: str | dict | None, ctx: ToolContext) -> s
             spec.max_output_chars,
         )
 
-    try:
-        result = spec.handler(args, ctx)
-    except Exception as error:  # tools must never crash the answer turn
-        return _truncate(
-            json.dumps({"error": f"{type(error).__name__}: {error}"}),
-            spec.max_output_chars,
-        )
-    return _truncate(_render_result(result), spec.max_output_chars)
+    with tool_span(spec.name, args.model_dump()) as span:
+        try:
+            result = spec.handler(args, ctx)
+        except Exception as error:  # tools must never crash the answer turn
+            output = _truncate(
+                json.dumps({"error": f"{type(error).__name__}: {error}"}),
+                spec.max_output_chars,
+            )
+            _span_update(span, output=output, level="ERROR")
+            return output
+        output = _truncate(_render_result(result), spec.max_output_chars)
+        _span_update(span, output=output)
+        return output
 
 
-def _clear_registry() -> None:
-    """Test hook: drop every registration."""
-    _REGISTRY.clear()
-
-
-# JSON text the model may wrap in prose/fences; extract the first object.
-_JSON_OBJECT_RE = re.compile(r"\{.*\}", re.DOTALL)
-
-
-def parse_tool_arguments(raw: str) -> dict | str:
-    """Best-effort decode of a ``tool_calls[].function.arguments`` string.
-
-    Providers normally send a JSON object string. Some send a bare/fenced blob;
-    we return the first ``{...}`` we can find, or the raw text so the tool sees
-    an actionable "invalid JSON" error.
-    """
-    text = (raw or "").strip()
-    if not text:
-        return "{}"
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        pass
-    match = _JSON_OBJECT_RE.search(text)
-    if match:
-        return match.group(0)
-    return text
