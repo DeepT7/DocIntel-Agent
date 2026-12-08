@@ -1,9 +1,4 @@
-"""Single-shot answering path (no graph).
-
-``generate_answer`` is the one-call prompt->answer helper used by the graph and
-by capabilities. ``answer_question`` is the simple retrieve-then-answer entry
-point kept for direct/offline use.
-"""
+"""Single-shot answering path (no graph)."""
 
 from app.core.config import DEFAULT_TOP_K, MAX_TOKENS
 from app.core.models import AnswerResult
@@ -28,9 +23,7 @@ def generate_answer(
 
 
 def answer_question(query: str, top_k: int = DEFAULT_TOP_K) -> AnswerResult:
-    """
-    Answer a question based on the retrieved context and return the answer along with relevant context.
-    """
+    """Answer a question from retrieved context; returns the answer plus sources."""
     query = query.strip()
     if not query:
         return {
@@ -51,9 +44,7 @@ def answer_question(query: str, top_k: int = DEFAULT_TOP_K) -> AnswerResult:
             "sources": [],
         }
 
-    # Resolve table_stub hits to their raw rows before prompting, so the model
-    # sees cell values rather than only the compact stub. Imported here to avoid
-    # a cycle (the builtin tools import _generate from this module).
+    # Resolve table/image stubs before prompting. Imported here to avoid a cycle.
     from app.tools.builtin.image_tools import hydrate_image_stubs
     from app.tools.builtin.table_tools import hydrate_table_stubs
 

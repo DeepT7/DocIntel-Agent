@@ -1,20 +1,4 @@
-"""Smart asset extraction: keep informative images, drop visual junk.
-
-Different containers hide images in different places:
-
-- **PDF** — ``pymupdf4llm``'s layout detects picture regions (figures, charts,
-  scanned pages), and ``pymupdf`` renders each region to PNG. This catches both
-  embedded raster images and vector charts, unlike an xref-only scan.
-- **DOCX / PPTX** — Office files are ZIP containers. Only image parts referenced
-  by the main document (``word/document.xml``) or by slides
-  (``ppt/slides/slideN.xml``) are candidates, so template logos in headers,
-  slide masters and unused media never enter the pipeline.
-
-Every candidate is inspected with ``pymupdf`` (pixel size, aspect ratio, pixel
-entropy) and rejected when it looks like visual noise: tiny icons, thin rules or
-banners, blank blocks, or the same small template image repeated many times.
-Kept assets are written to ``ASSETS_DIR/<file_id>/`` with a ``manifest.json``.
-"""
+"""Extract informative images from PDF/DOCX/PPTX/Markdown/HTML and drop visual noise."""
 
 from __future__ import annotations
 
@@ -47,8 +31,7 @@ from app.core.config import (
 )
 from app.ingestion.identity import file_id_for
 
-# Raster formats PyMuPDF can inspect. Office vector formats (EMF/WMF/SVG) are
-# skipped: they are usually logos/icons and cannot be reliably measured here.
+# Raster formats PyMuPDF can inspect; EMF/WMF/SVG are skipped (usually logos/icons).
 IMAGE_EXTENSIONS = {
     ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp",
     ".jp2", ".j2k", ".pnm", ".pbm", ".pgm", ".ppm", ".pam",
@@ -97,12 +80,7 @@ def _sha256(data: bytes) -> str:
 
 
 def _pixel_metrics(pix) -> tuple[float, float]:
-    """Return (grayscale entropy, ink ratio).
-
-    Entropy is useful metadata. ``ink_ratio`` is the fraction of sampled pixels
-    that differ from the dominant background colour, so a sparse line chart
-    still passes while a truly blank/uniform block is rejected.
-    """
+    """Return (grayscale entropy, ink ratio); ink ratio rejects blank blocks."""
     samples = pix.samples
     components = pix.n
     pixels = pix.width * pix.height
@@ -426,8 +404,7 @@ def _office_candidates(path: Path) -> list[_Candidate]:
                 for part, width, height in _docx_references(archive, names)
             ]
             if not references:
-                # XML parsing failed / VML images: use the body rels only, so
-                # header/footer logos still never enter.
+                # Fallback: body rels only (never header/footer logos).
                 references = [
                     (None, part, None, None)
                     for rels_name in (
@@ -478,11 +455,7 @@ def _office_candidates(path: Path) -> list[_Candidate]:
 
 
 def _markup_candidates(path: Path) -> list[_Candidate]:
-    """Local image references in Markdown / HTML documents.
-
-    Only a local ``src`` that resolves to a real image file is considered; the
-    regular size/area/entropy filters then decide whether it is informative.
-    """
+    """Local image references in Markdown / HTML documents."""
     refs: list[tuple[str, str]] = []  # (src, alt/caption)
     suffix = path.suffix.lower()
     if suffix in {".md", ".markdown"}:
@@ -550,11 +523,7 @@ def extract_assets(
     *,
     out_dir: Path | None = None,
 ) -> dict:
-    """Extract and filter one document's images into ``out_dir/<file_id>/``.
-
-    Returns the manifest (also written to ``manifest.json``). Unsupported
-    documents simply produce an empty manifest.
-    """
+    """Extract and filter one document's images into ``out_dir/<file_id>/``; returns the manifest."""
     source_path = Path(source_path)
     suffix = source_path.suffix.lower()
     file_id = file_id_for(rel_path)

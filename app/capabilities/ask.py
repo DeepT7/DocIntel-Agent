@@ -1,10 +1,4 @@
-"""Capability: grounded Q&A over the folder (multi-turn).
-
-Wraps the existing LangGraph RAG graph (``run_rag``) and binds it to a scope, so
-answers are retrieved only from the folder the user selected. Local-first by
-default: when retrieval is weak it falls back to an honest "not enough support"
-answer instead of sending the query to the web (opt in with ``allow_external``).
-"""
+"""Capability: grounded Q&A over a folder (multi-turn, local-first)."""
 
 from pathlib import Path
 
@@ -34,13 +28,8 @@ def ask(
 ) -> dict:
     """Answer ``query`` from documents under ``scope``, keeping turn history.
 
-    Pass ``doc_paths`` (file paths relative to the scope) to ask about one or
-    several documents only — this is how the UI answers "in *this* PDF, ..." and
-    supports cross-paper questions ("compare A and B").
-
-    ``emit`` (optional) is an ``emit(event, data)`` callback used by the SSE
-    endpoint; it receives ``{"type": "status", "message": ...}`` progress events
-    while the tool loop runs. Plain callers omit it and get no I/O.
+    ``doc_paths`` (relative to scope) limits the question to specific documents.
+    ``emit`` is an optional ``emit(event, data)`` SSE progress callback.
     """
     query = (query or "").strip()
     if not query:
@@ -76,9 +65,7 @@ def ask(
         "standalone_query": result.get("standalone_query", query),
         "answer": result.get("answer", ""),
         "sources": result.get("sources", []),
-        # Web refs (title/url/snippet) from the proactive fallback or the
-        # ``web_search`` tool: kept apart from ``sources`` because they have no
-        # path, section or score — they are shown as links in the UI only.
+        # Web refs (title/url/snippet): no path/section/score, UI links only.
         "external_sources": result.get("external_sources", []),
     }
 
@@ -94,11 +81,8 @@ def answer_without_context(
 ) -> dict:
     """Answer in "No-Context / Notes Only" mode (every source switched off).
 
-    No retrieval happens and no document content is read: the model may use only
-    the conversation history, the open notes, the workspace file names (metadata)
-    and its general knowledge. The system prompt forbids pretending it read a file
-    and forbids reconstructing one from the conversation. This is the deliberate
-    alternative to silently searching the documents the user excluded.
+    No retrieval; the model uses only history, notes, file-name metadata and
+    general knowledge.
     """
     query = (query or "").strip()
     root = normalize_root(scope)

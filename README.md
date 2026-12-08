@@ -29,13 +29,16 @@ data/docs (PDF/DOCX/PPTX/HTML/MD/TXT)  →  canonical Markdown  →  blocks  →
 ## Features
 
 - **Canonical-Markdown ingestion** — MarkItDown converts `.docx`, `.pptx`, `.html`
-  and text, pymupdf4llm converts `.pdf`, and `.md` is already canonical; one shared
-  Markdown parser then preserves headings, lists, code fences and tables.
+  and text, pymupdf4llm converts `.pdf` page by page, and `.md` is already
+  canonical; one shared Markdown parser then preserves headings, lists, code fences
+  and tables. PDF blocks carry their PDF page, PPTX blocks their slide number.
 - **Smart asset extraction** — PDF picture regions are rendered with PyMuPDF and
   Office media is read from the ZIP container; tiny icons, logos, rules, blank
   blocks and repeated template images are filtered out before storage.
 - **Structure-aware chunking** — every chunk carries title + breadcrumbs + section
   heading so retrieved text is self-describing; tables stay atomic with captions.
+  Every heading level bounds a chunk, and each chunk records the page/slide of its
+  first passage (integer `page`, filterable in Qdrant).
 - **Incremental indexing** — metadata-only scan, content-hash confirmation, an
   embedding cache in SQLite keyed by chunk-text hash, debounced watcher; only changed
   files are re-chunked.
@@ -317,7 +320,7 @@ missing entries. The aggregated report is written to `output/answer_eval/report.
 | `classify` | Routes to `chat`, `followup` or `question` |
 | `condense` | Rewrites a follow-up into a standalone query using `chat_history` (no-op without history) |
 | `retrieve` | `vector_search` over Qdrant (dense + sparse BM25 fused by RRF), top-k, then drops chunks below `SCORE_THRESHOLD`; explicit `Table N` hits are always kept |
-| `answer` | Generates the answer, with a bounded tool loop over `read_section`/`list_sections`, `read_raw_table`, `list_images`/`inspect_image`, `get_document_insight`, plus `web_search` when `allow_external` |
+| `answer` | Generates the answer, with a bounded tool loop over `read_section`/`list_sections`, `read_page`, `read_raw_table`, `list_images`/`inspect_image`, `get_document_insight`, plus `web_search` when `allow_external` |
 
 Routing: `classify → chat | (condense) → retrieve → answer`.
 

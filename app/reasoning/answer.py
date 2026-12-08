@@ -1,15 +1,4 @@
-"""Compatibility facade for the reasoning helpers.
-
-The implementation was split by responsibility:
-
-* ``app.reasoning.generation``   — provider calls (plain + tool rounds)
-* ``app.reasoning.formatting``   — context/history rendering
-* ``app.reasoning.utility``      — condense/classify calls
-* ``app.reasoning.answering``    — single-shot generate/answer helpers
-
-Existing imports keep working through these re-exports; new code should import
-from the module that owns the behavior.
-"""
+"""Backward-compatible re-exports of the split reasoning helpers."""
 
 from app.reasoning.answering import answer_question, generate_answer
 from app.reasoning.formatting import format_context, format_history

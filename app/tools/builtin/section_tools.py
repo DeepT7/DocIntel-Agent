@@ -1,9 +1,4 @@
-"""Section tools: ``list_sections`` and ``read_section``.
-
-``read_section`` matches the model's reference in pure Python and bounds its
-output: above ``SECTION_READ_MAX_CHARS`` it returns the intro plus child sections
-(or a flagged truncation for a leaf), so the registry's blind cap never fires.
-"""
+"""Section tools: ``list_sections`` and ``read_section``."""
 
 from __future__ import annotations
 
@@ -154,11 +149,7 @@ def list_sections_handler(args: ListSectionsArgs, ctx: ToolContext) -> dict:
 # Agent tool: read_section(doc, section)
 # --------------------------------------------------------------------------- #
 class ReadSectionArgs(BaseModel):
-    """Arguments for ``read_section``.
-
-    ``section`` takes whatever the user named: a section id, a number in any
-    language ("4.1", "chương 4", "第4章"), or the section title.
-    """
+    """Arguments for ``read_section`` (section reference, doc, offset)."""
 
     section: str = Field(
         ...,

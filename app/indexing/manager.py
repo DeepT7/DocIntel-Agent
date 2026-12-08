@@ -1,11 +1,4 @@
-"""Facade that wires the four mechanisms into one process-wide service.
-
-* ``start(scope)``   — (re)start the watcher for a folder;
-* ``sync(scope)``    — explicit full/incremental scan (``/api/sync``);
-* ``tree(scope)``    — metadata-only folder tree (mechanism 1);
-* ``read(...)``      — on-demand raw content (mechanism 4);
-* ``status()``       — watcher mode + queue depth + cache counters.
-"""
+"""Facade that wires the indexing mechanisms into one process-wide service."""
 
 from __future__ import annotations
 

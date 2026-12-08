@@ -1,21 +1,4 @@
-"""Server-Sent Events plumbing for the answer turn.
-
-The answer work happens inside synchronous nodes (retrieval, the bounded tool
-loop, final generation), but the browser must see progress *while* that work
-runs. Two protocols are used, each where it fits:
-
-* ``emit(event, data)`` — a plain callback. ``run_rag`` / ``ask`` take it as an
-  optional argument and use it for library-level events (routing, retrieval).
-* ``status(message, **data)`` — an object installed in a ``contextvars`` slot
-  for the duration of one turn, so ``answer_node`` can publish per-tool progress
-  without a new parameter on every node signature.
-
-``SSEEmitter`` implements *both*: it is thread-safe (nodes run in a worker
-thread), formats each frame as ``event: ...\ndata: ...\n\n`` into a bounded
-queue, and is iterated by the endpoint. ``RecordingEmitter`` is the test stand-in
-and collects events as plain dicts. ``emit_status`` is a no-op when no emitter
-is installed, so the CLI and every non-streaming caller behave as before.
-"""
+"""SSE plumbing for the answer turn: callback + contextvar progress events, thread-safe queue."""
 
 from __future__ import annotations
 
@@ -27,13 +10,10 @@ from typing import Callable, Iterator
 
 _CURRENT: ContextVar[object | None] = ContextVar("docintel_emitter", default=None)
 
-# How long a stream waits for the next event before writing a heartbeat comment.
-# A comment keeps proxies from closing an idle connection and lets the server
-# notice a browser that went away (``write`` then fails).
+# Heartbeat interval: keeps proxies from closing an idle connection.
 _HEARTBEAT_SECONDS = 15.0
 
-# Upper bound on queued frames: a browser that stopped reading must not let the
-# answer thread grow the queue without limit.
+# Upper bound on queued frames so a stalled reader cannot grow the queue without limit.
 _MAX_QUEUED = 256
 
 
@@ -81,8 +61,7 @@ class SSEEmitter:
         try:
             self._queue.put_nowait(sse_frame(event, data))
         except queue.Full:
-            # Dropping a progress frame is harmless; the final ``done`` still
-            # matters, so it is allowed to block briefly instead of vanishing.
+            # Dropping a progress frame is harmless; ``done`` is allowed to block briefly.
             if event == "done":
                 try:
                     self._queue.put(sse_frame(event, data), timeout=1.0)
@@ -109,11 +88,7 @@ class SSEEmitter:
 
 
 class RecordingEmitter:
-    """The ``status`` protocol over a plain callback, keeping a copy in memory.
-
-    Used to bridge a library-level ``emit(event, data)`` callback into the
-    context-var status slot, and as the test stand-in (inspect ``events``).
-    """
+    """The ``status`` protocol over a plain callback, keeping a copy in ``events``."""
 
     def __init__(self, callback=None) -> None:
         self.callback = callback
@@ -131,13 +106,7 @@ class RecordingEmitter:
 def stream_events(
     body: Callable[[Callable[[str, dict], None]], None],
 ) -> Iterator[str]:
-    """Run ``body`` in a worker thread and stream its public events.
-
-    ``body`` receives an ``emit(event, data)`` callback and returns nothing; its
-    return value is discarded, exactly like SSE clients expect (the final state
-    arrives in the ``done`` event). Exceptions inside ``body`` become an
-    ``error`` event followed by ``done``, so the browser never hangs.
-    """
+    """Run ``body`` in a worker thread and stream its events; errors become ``error`` + ``done``."""
     emitter = SSEEmitter()
 
     def emit(event: str, data: dict) -> None:

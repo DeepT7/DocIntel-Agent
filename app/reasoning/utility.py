@@ -1,8 +1,4 @@
-"""Small, fast LLM utility calls used by the graph and the router.
-
-These are single-prompt helpers (condense, classify). They all use the utility
-model chain and keep thinking off so they stay cheap.
-"""
+"""Small, fast single-prompt utility LLM calls (condense, classify) with thinking off."""
 
 import re
 
@@ -20,11 +16,7 @@ from app.reasoning.generation import _generate
 
 
 def condense_question(question: str, history: list[dict]) -> str:
-    """Resolve a follow-up question into a standalone one using chat history.
-
-    Skips the LLM call entirely when there is no history, so single-turn usage
-    stays free of extra latency and API cost.
-    """
+    """Resolve a follow-up into a standalone question (skips the LLM when there is no history)."""
     if not history:
         return question
     prompt = build_condense_prompt(question, format_history(history))
@@ -43,16 +35,7 @@ def condense_question(question: str, history: list[dict]) -> str:
 
 
 def classify_intent(query: str, history: list[dict] | None = None) -> str:
-    """Route a message to "chat", "followup" or "question".
-
-    - "chat": social/meta, no retrieval.
-    - "followup": continues the conversation; retrieval should stay on the
-      documents already in play.
-    - "question": a new standalone question; retrieval should search everything.
-
-    Language-agnostic: the utility model decides from the message itself, so no
-    hard-coded word lists. Fails safe to "question" (search everything).
-    """
+    """Route a message to "chat", "followup" or "question" (fails safe to "question")."""
     query = (query or "").strip()
     if not query:
         return "chat"

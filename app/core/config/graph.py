@@ -11,16 +11,15 @@ class GraphSettings(ConfigGroup):
     section_expand_per_section: int = 4
     section_expand_max_chunks: int = 16
 
-    # Retrieval relevance gate: vector chunks scoring below this cosine are
-    # dropped in ``retrieve_node``. Section-locked and "Table N" chunks bypass it.
+    # Retrieval relevance gate: drop vector chunks scoring below this cosine
+    # (section-locked and "Table N" chunks bypass it).
     score_threshold: float = 0.2
 
     # Route: max rewritten sub-queries kept per turn.
     route_max_queries: int = 3
 
     # ``read_section`` tool: char budget for one section read. Above it the tool
-    # returns the section intro plus its children (ids + sizes) instead of raw
-    # text, so the model narrows down rather than receiving a truncated body.
+    # returns the section intro plus child ids/sizes instead of raw text.
     section_read_max_chars: int = 12000
 
     # Table hydration: inline rows injected into the answer context per table.
@@ -29,10 +28,8 @@ class GraphSettings(ConfigGroup):
 
     # Table tool: on-demand raw-table fetch before answer generation.
 
-    # Bounded tool-calling loop in answer_node: max rounds of LLM -> tool calls.
-    # 0 disables provider-side tools (plain single-pass generation). Reading one
-    # section can take list_sections -> read_section -> read_section(offset), so
-    # the budget must allow a short chain, not just a single call.
+    # Bounded tool loop: max LLM -> tool rounds (0 disables provider-side tools).
+    # Must allow short call chains, not just one call.
     tool_loop_max_rounds: int = 5
     # Tool results injected into the answer context per round, in chars.
     tool_result_max_chars: int = 6000

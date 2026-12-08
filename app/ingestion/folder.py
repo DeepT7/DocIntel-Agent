@@ -1,31 +1,4 @@
-"""Folder-based knowledge base: ingest local documents into Qdrant incrementally.
-
-This module is the public entry point for folder ingestion. The implementation
-is split by responsibility:
-
-- ``identity``     stable file ids, point ids and content hashes;
-- ``chunking``     blocks -> chunk records (section tree, captions, splitting);
-- ``qdrant_index`` collection schema, embedding cache, upsert/delete, pruning;
-- ``sync``         metadata-first incremental folder sync.
-
-The names below are re-exported so existing callers
-(``from app.ingestion.folder import file_hash, index_paths, ...``) and
-``python -m app.ingestion.folder`` keep working unchanged.
-
-Design
-------
-- The **file-state cache** in ``app.indexing.metadata`` records size, mtime and a
-  content hash per file, so the next sync knows which files were added,
-  modified or deleted.
-- Only changed files are re-chunked and re-embedded. Embeddings are cached by
-  chunk-text hash in SQLite, so unchanged text is reused instead of re-sent to the
-  API. Stale cache rows are pruned automatically once they outgrow the index.
-- Every chunk gets a **deterministic point id** (uuid5 of its chunk_id) and the
-  file's chunks share a ``file_id``. On modify/delete we drop all points for that
-  ``file_id`` first and then re-add the new ones, so nothing goes stale.
-
-Result: adding/editing one note re-embeds only the chunks that actually changed.
-"""
+"""Folder ingestion entry point: public re-exports and the CLI."""
 
 import argparse
 from pathlib import Path

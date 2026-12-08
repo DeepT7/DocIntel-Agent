@@ -21,7 +21,7 @@ CRITERIA = [
     "citation_accuracy",
 ]
 
-# Judge uses the same fast utility model as the rest of the auxiliary tasks.
+# Judge uses the fast utility model used by auxiliary tasks.
 JUDGE_MODEL = OPENROUTER_UTILITY_MODELS[0]
 
 def load_questions(path: Path) -> list[dict]:
@@ -37,8 +37,7 @@ def save_json(path, data):
     Path(path).write_text(json.dumps(clean_data(data), indent=2, ensure_ascii=False), encoding="utf-8")
 
 
-# Step 2 - Generate answers
-def generate_answers(questions, use_cache=True):
+# Step 2 - Generate answersdef generate_answers(questions, use_cache=True):
     cache = load_json(ANSWERS_PATH)
     for q in questions:
         qid = q["id"]
@@ -54,8 +53,8 @@ def generate_answers(questions, use_cache=True):
         }
 
         print(f"answered {qid}")
-        # checkpoint after each question to prevent losing results in case of a crash
-        save_json(ANSWERS_PATH, cache) # checkpoint after each 
+        # checkpoint after each question to survive a crash
+        save_json(ANSWERS_PATH, cache)
 
     return cache
 

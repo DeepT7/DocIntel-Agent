@@ -1,11 +1,4 @@
-"""Incremental folder sync: metadata diff -> re-index only what changed.
-
-The sync is metadata-first: ``app.indexing.metadata`` records each file's size,
-mtime and content hash, so the next run knows which files were added, modified
-or deleted without opening them. A changed file is then hashed to confirm the
-content really differs (a ``touch`` costs no embeddings), and only the changed
-files are re-chunked and re-embedded.
-"""
+"""Incremental folder sync: metadata diff -> re-index only what changed."""
 
 import json
 from pathlib import Path
@@ -31,10 +24,7 @@ from app.retrieval.store import get_client
 
 
 def _resolve_root(root: Path) -> Path:
-    """Never create an arbitrary folder from a mistyped path.
-
-    Only the built-in docs folder is allowed to be created on a fresh checkout.
-    """
+    """Never create an arbitrary folder from a mistyped path (only DOCS_DIR)."""
     root = Path(root)
     if not root.is_dir():
         if root == Path(DOCS_DIR):
@@ -45,12 +35,7 @@ def _resolve_root(root: Path) -> Path:
 
 
 def _classify_changes(cache, scope: str, cached: dict, files: dict, diff) -> tuple[dict[str, str], list[str]]:
-    """Hash files that mtime/size flagged; keep only real content changes.
-
-    Mechanism 2: mtime/size says "maybe changed"; the hash decides for real.
-    A handler-only change (``touch``, duplicate watcher event) is marked seen so
-    the next diff treats it as unchanged.
-    """
+    """Hash files that mtime/size flagged; keep only real content changes."""
     hashes: dict[str, str] = {}
     changed: list[str] = []
     for rel_path in diff.changed:
@@ -102,10 +87,7 @@ def _remove_insights(root: Path, deleted: list[str]) -> None:
 def _prune_cache_after_heal(client, stats: dict) -> None:
     """Threshold-based cache cleanup, skipped when a heal wrote nothing.
 
-    Normally the cache is pruned once it has grown well past the live index.
-    But when self-heal found an empty store, pruning before the points are back
-    would treat the whole embedding cache as dead and delete it — destroying the
-    very vectors the heal depends on.
+    Pruning after an incomplete self-heal would delete the vectors the heal needs.
     """
     if stats.get("self_healed") and not stats.get("chunks_reindexed"):
         stats["cache_prune_skipped"] = "self_heal_incomplete"
@@ -117,22 +99,7 @@ def _prune_cache_after_heal(client, stats: dict) -> None:
 
 
 def _self_heal_reason(client, rows: dict, changed: list[str]) -> str | None:
-    """Why a "nothing changed" diff actually lost vectors, or None.
-
-    The file-state cache says "indexed", but that is only a claim about the past.
-    Embedded Qdrant can be reset or deleted underneath it (a second process, a
-    wiped folder), and a mounted filesystem may ignore the advisory lock. The
-    physical point count is the only truth, so compare it with what the cache
-    says we wrote:
-
-    * the collection is empty while the cache claims indexed files -> rebuild all;
-    * it holds fewer points than those files' ``chunk_count`` sum -> the cache
-      is right and the store lost data -> rebuild the affected files.
-
-    Returns a human-readable reason (for the stats) when a full re-index is
-    needed. This costs one ``count`` plus the already-loaded rows, and the
-    embeddings are reused from the cache, so healing is free.
-    """
+    """Why a "nothing changed" diff actually lost vectors, or None."""
     if not changed:
         cache_looks_indexed = False
         expected_points = 0
@@ -146,8 +113,7 @@ def _self_heal_reason(client, rows: dict, changed: list[str]) -> str | None:
         if not cache_looks_indexed:
             return None
     else:
-        # Some real changes are pending; still count the store to catch a store
-        # that is far smaller than the cache claims (partial data loss).
+        # Pending changes exist; still count the store to catch partial data loss.
         expected_points = sum(
             int(row.get("chunk_count") or 0)
             for row in rows.values()
@@ -178,10 +144,8 @@ def sync_folder(root: Path = DOCS_DIR, reset: bool = False, auto_prune: bool = T
     cache = get_cache()
 
     if reset:
-        # Order matters: drop the "indexed" claims BEFORE the points they point
-        # at. If the process dies after deleting the collection but before the
-        # cache is cleared, the next sync would trust stale "indexed" rows,
-        # compute changed=0 and leave an empty store forever.
+        # Order matters: clear the cache BEFORE dropping the points it points at,
+        # so a crash cannot leave an empty store trusted forever.
         cache.clear()
 
     recreated = _ensure_collection(client, reset=reset)
@@ -191,9 +155,8 @@ def sync_folder(root: Path = DOCS_DIR, reset: bool = False, auto_prune: bool = T
     cached = cache.rows(scope)
     diff = cache.diff(scope, files, INDEX_VERSION, force=reset or recreated)
 
-    # Self-heal: the physical store is the source of truth. An empty or shrunken
-    # collection means the cache's "indexed" claim is a lie (deleted/reset under
-    # us); force a rebuild so the vectors come back from the embedding cache.
+    # Self-heal: the physical store is the source of truth; an empty/shrunken
+    # collection forces a rebuild from the embedding cache.
     heal_reason = _self_heal_reason(client, cached, diff.changed)
     if heal_reason and not (reset or recreated):
         print(f"sync: store out of sync with the index cache, re-indexing ({heal_reason})")
@@ -231,10 +194,7 @@ def sync_folder(root: Path = DOCS_DIR, reset: bool = False, auto_prune: bool = T
     if deleted:
         cache.remove(scope, deleted)
 
-    # Single source of truth: refresh each Document Card's outline tree from the
-    # chunks just written (changed files) or from Qdrant once (missing/stale
-    # cards). Chat then reads the tree from the RAM-cached registry instead of
-    # scrolling Qdrant on every turn.
+    # Refresh each Document Card's outline tree so Chat reads from the RAM registry.
     changed_hashes = {rel_path: hashes[rel_path] for rel_path in indexed}
     stats_cards = _sync_outlines(root, changed_hashes, chunks_by_path, deleted)
 

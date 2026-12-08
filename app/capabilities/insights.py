@@ -1,13 +1,4 @@
-"""Capability: Insights — cached per-document summaries.
-
-Borrowed from Open Notebook's *Insight* concept: instead of re-reading a whole
-document every time, we compute a summary once, cache it on disk, and reuse it as
-a cheap, citable piece of context.
-
-Short documents are summarized in one pass; long ones use map-reduce over their
-indexed chunks. The cache is invalidated by the file content hash, so it follows
-edits automatically.
-"""
+"""Capability: Insights -- cached per-document summaries (invalidated by content hash)."""
 
 import hashlib
 import json
@@ -59,11 +50,7 @@ def _save_cache(root: str, rel_path: str, record: dict) -> None:
 
 
 def remove_insight(scope: str, rel_path: str) -> bool:
-    """Drop the cached insight of one document (no-op when never computed).
-
-    Called when a file is removed from a folder so the cache does not keep
-    summaries for documents that no longer exist.
-    """
+    """Drop the cached insight of one document (no-op when never computed)."""
     path = _cache_path(normalize_root(scope), rel_path)
     if not path.exists():
         return False
@@ -82,9 +69,8 @@ def _file_chunks(root: str, rel_path: str) -> list[dict]:
     client = get_client()
     points: list = []
     offset = None
-    # Page through the whole file: a single ``limit`` would silently truncate a
-    # document with more chunks than one page, and a truncated document yields a
-    # confidently wrong summary.
+    # Page through the whole file; a single ``limit`` would truncate large files
+    # and yield a wrong summary.
     while True:
         page, offset = client.scroll(
             collection_name=QDRANT_COLLECTION,
@@ -126,12 +112,7 @@ def _group(texts: list[str], max_chars: int) -> list[str]:
 
 
 def _compose(title: str, chunks: list[dict]) -> str:
-    """Summarize a document: one pass when it fits the model, map-reduce otherwise.
-
-    Both budgets come from the generation chain's smallest context window, so a
-    bigger model still gets a single call and an unknown model degrades to the
-    safe default instead of overflowing.
-    """
+    """Summarize a document: one pass when it fits, map-reduce otherwise."""
     full_text = "\n\n".join(chunk.get("text", "") for chunk in chunks)
     single_budget = prompt_char_budget(MAX_TOKENS["insight_single"])
     if len(full_text) <= single_budget:

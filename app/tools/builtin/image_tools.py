@@ -1,12 +1,4 @@
-"""Image helpers + the ``list_images`` / ``inspect_image`` agent tools.
-
-Ingestion writes the PNG to ``data/index/assets/images/<file_id>/`` and keeps an
-``image_stub`` in Qdrant. No VLM runs at ingest; the text-only answer model has
-two tools:
-
-  ``list_images``    discover figures the context did not show (metadata only).
-  ``inspect_image``  have a light VLM read one figure and return its text.
-"""
+"""Image helpers plus the ``list_images`` / ``inspect_image`` agent tools."""
 
 from __future__ import annotations
 
@@ -29,9 +21,8 @@ from app.tools.registry import register_tool
 _IMAGE_ID_RE = re.compile(r"[0-9a-f]{32}_[A-Za-z0-9.\-]+_p\d+")
 
 
-# --------------------------------------------------------------------------- #
 # Pipeline helpers (deterministic)
-# --------------------------------------------------------------------------- #
+
 def view_image(
     image_id: str = "",
     image_path: str = "",
@@ -68,11 +59,7 @@ def hydrate_image_stubs(
     *,
     out_dir: Path | None = None,
 ) -> list[dict]:
-    """Annotate every retrieved ``image_stub`` with its stored file + metadata.
-
-    Only image chunks are touched; the stub text is extended (never replaced) so
-    the caption and id stay visible even when the file cannot be resolved.
-    """
+    """Annotate every retrieved ``image_stub`` with its stored file and metadata."""
     hydrated: list[dict] = []
     for chunk in chunks:
         if chunk.get("chunk_type") != "image_stub":
@@ -139,14 +126,7 @@ def _image_stub_entries(
     limit: int = 0,
     caption_chars: int = 160,
 ) -> list[dict]:
-    """Compact ``{asset_id, caption, path}`` entries for the ``list_images`` tool.
-
-    Captions are clipped: the tool is for discovery (id + a hint), and full
-    captions would overflow ``max_output_chars`` and truncate the JSON mid-string.
-    ``inspect_image`` sends the full caption to the VLM separately. Every image is
-    reachable: ``offset``/``limit`` page through the full list instead of cutting
-    it at a hard cap (``limit <= 0`` means "all remaining").
-    """
+    """Compact ``{asset_id, caption, path}`` entries for ``list_images``, paged."""
     start = max(0, int(offset))
     stop = start + int(limit) if int(limit) > 0 else None
     entries: list[dict] = []
@@ -164,9 +144,7 @@ def _image_stub_entries(
     return entries
 
 
-# --------------------------------------------------------------------------- #
 # Agent tool: list_images() — discover figures on demand
-# --------------------------------------------------------------------------- #
 class ListImagesArgs(BaseModel):
     """Arguments for ``list_images`` (all optional)."""
 
@@ -199,7 +177,7 @@ class ListImagesArgs(BaseModel):
     max_output_chars=6000,
 )
 def list_images_handler(args: ListImagesArgs, ctx: ToolContext) -> dict:
-    """Handler for the registered ``list_images`` tool (no VLM, metadata only)."""
+    """Handler for the registered ``list_images`` tool."""
     try:
         images = available_images(
             ctx.scope_dir, paths=list(ctx.extra.get("doc_paths") or [])
@@ -228,16 +206,9 @@ def list_images_handler(args: ListImagesArgs, ctx: ToolContext) -> dict:
     }
 
 
-# --------------------------------------------------------------------------- #
 # Agent tool: inspect_image(asset_id, question)
-# --------------------------------------------------------------------------- #
 class InspectImageArgs(BaseModel):
-    """Arguments for ``inspect_image``.
-
-    ``asset_id`` is the deterministic image id shown in an image stub
-    (``<file_id>_<section>_p<n>``). ``question`` optionally focuses the reading
-    on one detail instead of a general description.
-    """
+    """Arguments for ``inspect_image`` (``asset_id``; optional ``question``)."""
 
     asset_id: str = Field(
         ...,

@@ -1,16 +1,4 @@
-"""Prompt store, split into groups.
-
-    _render.py  placeholder filling
-    answer.py   answer generation
-    tools.py    tool-internal models (table fetch, image read)
-    routing.py  intent / turn routers
-    pipeline.py cards, insights, condensation, judging
-    misc.py     small talk, no-context mode
-
-``__init__`` re-exports everything, so ``from app.core.prompts import ...`` works
-regardless of the module that defines it. Builders fill ``__PLACEHOLDER__`` tokens
-in one regex pass (never ``str.format``, prompt bodies contain literal braces).
-"""
+"""Prompt store, re-exported from the group modules."""
 
 from ._render import _block, _fill
 from .answer import (

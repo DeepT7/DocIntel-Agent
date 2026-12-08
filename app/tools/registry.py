@@ -1,16 +1,4 @@
-"""The tool registry: decorator, schema export and bounded dispatch.
-
-Tools register themselves at import time with ``@register_tool``. The reasoning
-graph then asks the registry for the OpenAI/OpenRouter schema list and dispatches
-model-requested calls by name.
-
-Two invariants keep the LLM in a safe sandbox:
-
-* the model only supplies *arguments* — paths and directories come from
-  :class:`~app.tools.base.ToolContext`, injected by the caller;
-* every result is truncated to ``ToolSpec.max_output_chars`` so a single call
-  cannot blow the answer context.
-"""
+"""The tool registry: decorator, schema export and bounded dispatch."""
 
 from __future__ import annotations
 
@@ -50,10 +38,7 @@ def register_tool(
 ):
     """Decorator registering a handler as an agent tool.
 
-    The handler signature is ``(args: <args_schema>, ctx: ToolContext) -> Any``.
-    ``args_schema`` is a Pydantic ``BaseModel`` subclass; its JSON Schema is
-    exported verbatim so provider-side function calling and our own dispatch
-    share one contract.
+    Handler signature is ``(args: <args_schema>, ctx: ToolContext) -> Any``.
     """
 
     def decorator(handler: ToolHandler) -> ToolHandler:
@@ -122,12 +107,7 @@ def _span_update(span: Any, **fields: Any) -> None:
 
 
 def execute_tool(name: str, args_json: str | dict | None, ctx: ToolContext) -> str:
-    """Validate arguments and run one tool, returning a bounded string.
-
-    ``args_json`` is the raw JSON string from the provider's ``tool_calls``
-    entry (or an already-decoded dict). Errors are returned as JSON so the model
-    can see what went wrong and recover, rather than raising into the graph.
-    """
+    """Validate arguments and run one tool, returning a bounded string."""
     spec = _REGISTRY.get(name)
     if spec is None:
         return _truncate(

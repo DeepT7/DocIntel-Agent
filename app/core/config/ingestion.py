@@ -20,7 +20,7 @@ class IngestionSettings(ConfigGroup):
     )
 
     # Version bump forces a full re-index when extraction/chunking changes.
-    index_version: str = "17"
+    index_version: str = "18"
     upsert_batch_size: int = 100
 
     # Auto-prune the embedding cache only when it has grown well past the index.
@@ -30,9 +30,8 @@ class IngestionSettings(ConfigGroup):
     # Drop an unused folder's index after this many days (0 disables the TTL).
     scope_ttl_days: float = 0
 
-    # Smart asset extraction (visual assets). Candidates smaller than these
-    # thresholds, extremely thin, near-blank, or repeated template images are
-    # rejected as visual junk (logos, icons, rules, banners).
+    # Smart asset extraction: candidates smaller than these, extremely thin,
+    # near-blank, or repeated template images are rejected as visual junk.
     asset_min_bytes: int = 1024
     asset_min_width: int = 96
     asset_min_height: int = 96

@@ -1,15 +1,4 @@
-"""Mechanism 2a — SQLite metadata cache (file state).
-
-One row per (scope, relative path) answers the question *"is this file already
-indexed, and if not, why?"* without touching file contents or Qdrant:
-
-* ``mtime_ns`` + ``size`` make the common "nothing changed" case a cheap stat
-  comparison (a hash is only computed for the rare "maybe changed" file);
-* ``content_hash`` is the exact identity used by the outline/card cache;
-* ``status`` (``pending`` / ``indexed`` / ``error``) lets the watcher retry a
-  failed file on the next event (deleted files are removed from the cache);
-* ``index_version`` forces a re-index when the chunker changes.
-"""
+"""SQLite metadata cache: per-file indexing state for incremental diffing."""
 
 from __future__ import annotations
 
@@ -58,12 +47,7 @@ CREATE TABLE IF NOT EXISTS scope_state (
     stats         TEXT
 );
 
--- Deterministic embedding cache, keyed by the digest of the chunk text.
--- Embeddings are a pure function of (model, text), so the key is
--- ``sha256(text)`` and the text itself is not stored: a lookup is a B-tree
--- hit, vectors stay on disk as float32 BLOBs, and nothing is loaded wholesale
--- into RAM. ``text_hash`` is the hex digest, so the row survives a format
--- change and can be recomputed from the chunk alone.
+-- Deterministic embedding cache keyed by sha256(text); float32 BLOBs, no text stored.
 CREATE TABLE IF NOT EXISTS embedding_cache (
     text_hash  TEXT    NOT NULL,
     model      TEXT    NOT NULL,
@@ -339,12 +323,7 @@ class MetadataCache:
         *,
         force: bool = False,
     ) -> Diff:
-        """Compare a metadata snapshot with the cached state.
-
-        A file is *modified* when its size/mtime changed, when its last indexing
-        failed, or when it was indexed with an older chunker version. The caller
-        may confirm with a content hash before paying for extraction.
-        """
+        """Compare a metadata snapshot with the cached state."""
         cached = self.rows(scope)
         result = Diff()
         for rel_path, meta in files.items():

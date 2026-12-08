@@ -8,10 +8,7 @@ from app.retrieval.store import get_client
 
 
 def list_sources(scope: str) -> list[dict]:
-    """Return the distinct files indexed under ``scope``.
-
-    Reads only payload metadata, so it is cheap and does not touch vectors.
-    """
+    """Return the distinct files indexed under ``scope`` (metadata only)."""
     if not scope:
         return []
 

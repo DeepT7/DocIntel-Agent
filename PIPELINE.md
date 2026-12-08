@@ -38,7 +38,7 @@ flowchart TD
     subgraph ONLINE["ONLINE — answer a question"]
         Q1["7 · Retrieve<br/>hybrid dense + BM25 (RRF)<br/>+ table_number filter"]
         Q2["8 · Score gate<br/>drop chunks below threshold<br/>(locked chunks always pass)"]
-        Q5["9 · Answer<br/>hydrate table/image stubs -> prompt<br/>tools: read_raw_table, read_section, get_document_insight, inspect_image, web_search"]
+        Q5["9 · Answer<br/>hydrate table/image stubs -> prompt<br/>tools: read_raw_table, read_section, read_page, get_document_insight, inspect_image, web_search"]
 
         Q1 --> Q2 --> Q5
         Q5 -. "read_raw_table(asset_id)" .-> S4B
@@ -122,12 +122,16 @@ single Markdown parser turns that string into **ordered blocks**, so structure
 | `table` | `{"type": "table", "rows": [[str, ...], ...]}` |
 | `picture` | `{"type": "picture", "text": str}` |
 
+For **paginated formats** every block also carries a 1-indexed `page`
+(`{"type": ..., "page": int}`): the PDF page number or the PPTX slide number. Other
+formats have no page boundaries and omit `page`.
+
 | Format | Canonical source | How it processes |
 | --- | --- | --- |
 | `.md` / `.markdown` | file text | Already canonical; read as-is. |
 | `.html` / `.htm` | **MarkItDown** | BeautifulSoup first removes page boilerplate (`script`, `style`, `noscript`, `nav`, `footer`, `header`, `aside`), then MarkItDown converts the cleaned HTML to Markdown. |
-| `.docx` / `.pptx` / `.txt` | **MarkItDown** | MarkItDown converts the document to Markdown (headings, lists, tables and slide titles are preserved). |
-| `.pdf` | **pymupdf4llm** (PyMuPDF) | `pymupdf4llm.to_markdown()` renders the PDF to Markdown (inferring headings and tables). Text inside picture regions is emitted as `picture` blocks. |
+| `.docx` / `.pptx` / `.txt` | **MarkItDown** | MarkItDown converts the document to Markdown (headings, lists, tables and slide titles are preserved). PPTX is split per slide on MarkItDown's `<!-- Slide number: N -->` markers, so each block gets its `page` = slide number. |
+| `.pdf` | **pymupdf4llm** (PyMuPDF) | `pymupdf4llm.to_markdown(page_chunks=True)` renders each page separately, so blocks are built **per page** and tagged with `page` = PDF page number. Text inside picture regions is emitted as `picture` blocks. |
 | anything else | — | Rejected. The scanner never enqueues unsupported formats (standalone spreadsheets, images and source code are skipped). |
 
 **Normalisation** (`_normalize_markdown`)
@@ -241,9 +245,9 @@ The chunker walks the annotated blocks and tracks the **current heading** (initi
 
 | Incoming block | Processing |
 | --- | --- |
-| `heading` | Flush the body buffered under the previous heading (`emit_body()`), then push a node on the heading stack. The node gets a **positional id** (`x1`, `x1.x2`, …; `-2` on duplicates), a clean title, a parsed section number and a depth. A heading is **never emitted as a chunk by itself** — it becomes the `section_id`/`section_ancestors` (and a clean text prefix) of the chunks that follow. |
-| `text` / `picture` | Appended to a running `body` buffer. |
-| `table` | Flush the body, then emit **one atomic `table_stub` chunk** (never split) and append a pointer line to the prose. See below. |
+| `heading` | Flush the body buffered under the previous heading (`emit_body()`), then push a node on the heading stack. **Every heading level is a chunk boundary.** The node gets a **positional id** (`x1`, `x1.x2`, …; `-2` on duplicates), a clean title, a parsed section number and a depth. A heading is **never emitted as a chunk by itself** — it becomes the `section_id`/`section_ancestors` (and a clean text prefix) of the chunks that follow. |
+| `text` / `picture` | Appended to a running `body` buffer as `(text, page)` units. |
+| `table` | Flush the body, then emit **one atomic `table_stub` chunk** (never split, tagged with the table's `page`) and append a pointer line to the prose. See below. |
 
 ### 4.1 Table stub + raw store
 
@@ -284,13 +288,21 @@ chunks (no VLM call at ingest):
    ```
 3. A reference line `[Ref Image: <image_id> - <caption>]` is appended to the body.
 
-### 4.3 Text splitting
+### 4.3 Text splitting & page tagging
 
-`emit_body()` joins the buffered text and splits it with
-`_split_text(text, CHUNK_TARGET_CHARS=1200, CHUNK_MAX_CHARS=1800)`:
+`emit_body()` passes its buffered `(paragraph, page)` units to
+`_pack_units(units, CHUNK_TARGET_CHARS=1200, CHUNK_MAX_CHARS=1800)`, which uses the
+same greedy packing as `_split_text` so the chunk text is unchanged, but tags each
+chunk with the **page of the paragraph it begins with** (its first unit):
 
 - Paragraphs (split on blank lines) are greedily packed up to 1200 chars.
-- Any single paragraph longer than 1800 chars is hard-split at fixed intervals.
+- Any single paragraph longer than 1800 chars is hard-split at fixed intervals; each
+  fragment inherits that paragraph's `page`.
+- A chunk may span a page break (a section can run across pages); it records its
+  **starting** page, not the last one. `heading`/`table` still bound chunks, so a
+  chunk never crosses a section or a table.
+- Unpaginated formats produce units with `page=None`, so their text chunks have no
+  `page` (as do image stubs built from an asset manifest entry without a page).
 
 Every emitted piece becomes a chunk record built by `_chunk_record`:
 
@@ -303,9 +315,10 @@ chunk_id = f"{file_id}:{seq}"                                   # seq is per-fil
 Fields: `chunk_id, file_id, path, url, title, file_name, section_heading, section_level,
 section_depth, breadcrumbs, breadcrumb_levels, section_id, section_ancestors,
 section_titles, section_depths, section_numbers, section_title_clean, section_number,
-raw_heading, chunk_type, context_header, doc_type, char_count, text`. Stub chunks add
-`asset_id`, `asset_path`, `caption`, `headers`, `row_count` (and `table_number` for
-tables).
+raw_heading, chunk_type, context_header, doc_type, char_count, text`, plus `page`
+(1-indexed PDF page / PPTX slide of the chunk's first passage; absent for
+unpaginated formats). Stub chunks add `asset_id`, `asset_path`, `caption`,
+`headers`, `row_count` (and `table_number` for tables).
 
 **Resulting rules**
 
@@ -388,12 +401,14 @@ whole store.
                  section_id, section_ancestors, section_titles, section_depths,
                  section_numbers, section_title_clean, section_number,
                  raw_heading, chunk_type, section_heading, section_level,
-                 section_depth, breadcrumbs, breadcrumb_levels, context_header,
-                 doc_type, char_count, text, caption, table_number,
-                 asset_id, asset_path, headers, row_count },     # stub -> raw pointer
-   )
-   ```
-   - The **sparse BM25 vector** is encoded client-side by Qdrant's FastEmbed; the
+                  section_depth, breadcrumbs, breadcrumb_levels, context_header,
+                  doc_type, char_count, text, page, caption, table_number,
+                  asset_id, asset_path, headers, row_count },     # stub -> raw pointer
+    )
+    ```
+    - `page` is an integer (PDF page / PPTX slide) filterable in Qdrant; `null` for
+      unpaginated formats. It is what `page_chunks()`/`read_page` filter on.
+    - The **sparse BM25 vector** is encoded client-side by Qdrant's FastEmbed; the
      collection applies **IDF** when scoring.
    - `point_id = uuid5(NAMESPACE_URL, chunk_id)` is deterministic, so re-runs overwrite
      the same point instead of duplicating.
@@ -483,7 +498,7 @@ flowchart LR
 | `classify` | Route the turn to `chat`, `followup` or `question`. |
 | `condense` | If there is `chat_history`, rewrite the follow-up into a standalone query; otherwise pass it through unchanged (no LLM call). |
 | `retrieve` | `vector_search` (hybrid RRF) at `DEFAULT_TOP_K = 5`. Explicit "Table N"/"Bảng N" references are detected first and their stubs locked in via `table_chunks` (payload filter). At the end, a deterministic gate drops vector chunks whose `semantic_score` is below `SCORE_THRESHOLD` (0.2); metadata-locked "Table N" chunks always pass. |
-| `answer` | Section-expand, **hydrate table/image stubs**, run the bounded tool loop (`read_raw_table`, `list_sections`, `read_section`, `get_document_insight`, `list_images`, `inspect_image`, plus `web_search` when `allow_external`), then generate. |
+| `answer` | Section-expand, **hydrate table/image stubs**, run the bounded tool loop (`read_raw_table`, `list_sections`, `read_section`, `read_page`, `get_document_insight`, `list_images`, `inspect_image`, plus `web_search` when `allow_external`), then generate. |
 
 **Table/image hydration (answer building)** — `_sources_for_answer()` in
 `rag_graph.py` runs, in order:
@@ -552,6 +567,16 @@ note, which is the model's only deterministic signal that the text is incomplete
 This replaced the old hidden utility-LLM section resolver that ran inside
 `retrieve_node`.
 
+**Pages/slides (`read_page`).** `read_page(doc_id, pages: list[int])`
+(`app/tools/builtin/page_tools.py`) reads every chunk of one document whose payload
+`page` is in `pages` (1-indexed), in document order, by scrolling Qdrant with a
+`page` `MatchAny` filter (`retrieve.page_chunks`). Pages may be non-consecutive. It
+works only for paginated formats (PDF page, PPTX slide); for DOCX/MD/HTML/TXT it
+returns a deterministic redirect (`reason: unpaginated_format`) pointing the model to
+`list_sections`/`read_section`, because those formats have no fixed pages. `doc_id`
+is resolved like the section tools (path, file name, or stem). Reading needs the
+chunks to have been indexed with the page-tagged chunker (`INDEX_VERSION` bumped).
+
 Supporting processing:
 
 - Prompts are centralised in the `app/core/prompts/` package and filled with
@@ -603,7 +628,7 @@ Two independent evaluation stages measure different layers.
 | Stage | Reads | Writes / produces |
 | --- | --- | --- |
 | 1 Discover | `data/docs/**`, `data/index/metadata.sqlite3` | `changed` / `deleted` sets |
-| 2 Extract | file bytes | canonical Markdown -> ordered blocks |
+| 2 Extract | file bytes | canonical Markdown -> ordered blocks (per-page tagged for PDF, per-slide for PPTX) |
 | 2.1 Assets | file bytes (PDF picture boxes, Office media, local image refs) | filtered images + `data/index/assets/images/<file_id>/manifest.json` |
 | 3 Annotate | blocks | merged tables + annotated blocks (captions, picture promotion) |
 | 4 Chunk | annotated blocks, image manifest | chunk records; raw tables -> `data/index/assets/tables/<file_id>.json` |

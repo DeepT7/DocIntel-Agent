@@ -1,7 +1,4 @@
-"""Interactive terminal harness for the RAG graph.
-
-Run with ``python -m app.reasoning.rag_graph`` (or ``python -m app.reasoning.cli``).
-"""
+"""Interactive terminal harness; run with ``python -m app.reasoning.rag_graph``."""
 
 import time
 

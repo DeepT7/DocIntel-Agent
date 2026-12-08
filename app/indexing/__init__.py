@@ -1,16 +1,4 @@
-"""Incremental indexing subsystem.
-
-Four small mechanisms that keep a folder indexed without ever loading the whole
-corpus into memory:
-
-* ``scanner``  — lazy directory traversal (metadata only);
-* ``metadata`` — SQLite file-state cache used for incremental diffing;
-* ``worker``   — debounced background queue;
-* ``watcher``  — OS file-system events (watchdog), with a polling fallback;
-* ``content``  — on-demand raw content reads.
-
-``manager`` wires them together for the HTTP layer.
-"""
+"""Incremental indexing subsystem: scanner, metadata cache, worker, watcher, content."""
 
 from app.indexing.content import read_content
 from app.indexing.metadata import MetadataCache

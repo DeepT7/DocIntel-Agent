@@ -1,9 +1,4 @@
-"""Mechanism 4 — on-demand content loading.
-
-Content is read from disk only when a caller explicitly asks for one file
-(e.g. the raw-content API or a preview). The path is confined to the scope so a
-``../`` request can never escape the folder.
-"""
+"""On-demand content loading, confined to the scope."""
 
 from __future__ import annotations
 

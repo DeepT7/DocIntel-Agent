@@ -4,7 +4,6 @@ from ._render import _fill
 
 # --------------------------------------------------------------------------- #
 # Small talk / meta (no retrieval)
-# --------------------------------------------------------------------------- #
 CHAT_PROMPT = """You are a friendly assistant for a local document workspace.
 The user sent a short social or meta message (a greeting, acknowledgement, thanks,
 or a question about you / how to use you). Reply briefly in the user's language.
@@ -25,7 +24,6 @@ def build_chat_prompt(query: str, history_text: str) -> str:
 
 # --------------------------------------------------------------------------- #
 # No-Context / Notes Only (every source switched off)
-# --------------------------------------------------------------------------- #
 NO_CONTEXT_SYSTEM = """You are a document assistant running in "No-Context / Notes Only" mode.
 
 The user has switched every document source OFF for content Q&A. This only affects

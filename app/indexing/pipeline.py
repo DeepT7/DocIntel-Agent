@@ -1,10 +1,4 @@
-"""Bridge between the watcher queue and the existing ingestion pipeline.
-
-A watcher batch contains file-level changes; this module applies exactly those
-files (never the whole folder) to Qdrant, the document outlines and the metadata
-cache. Heavy imports are local so the cache/scanner can be used without Qdrant
-(e.g. in tests or a read-only process).
-"""
+"""Bridge between the watcher queue and the existing ingestion pipeline."""
 
 from __future__ import annotations
 

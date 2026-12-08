@@ -18,10 +18,8 @@ _DEFAULT_GENERATION_MODELS = (
 )
 _DEFAULT_UTILITY_MODELS = "deepseek/deepseek-v4.1-flash"
 
-# Context window (input + output, in tokens) per model id. Only models whose
-# window differs from the conservative default need an entry. A model missing
-# from this table is assumed to be ``default_context_window`` so an unknown id
-# degrades to the safe side instead of overflowing silently.
+# Context window (input + output, tokens) per model id. Missing models use
+# ``default_context_window`` so an unknown id degrades to the safe side.
 _DEFAULT_CONTEXT_WINDOWS = (
     "deepseek/deepseek-v4.1-flash=1048576,"
     "z-ai/glm-5.3-flash=200000,"
@@ -31,8 +29,7 @@ _DEFAULT_CONTEXT_WINDOWS = (
 def _parse_context_windows(value: object) -> dict[str, int]:
     """``"model=tokens,model=tokens"`` -> ``{model: tokens}``; pass dicts through.
 
-    Malformed or non-positive entries are dropped so a typo cannot make the
-    budget negative; callers always fall back to the default window.
+    Malformed or non-positive entries are dropped.
     """
     if isinstance(value, dict):
         pairs = value.items()
@@ -72,9 +69,7 @@ class ModelSettings(ConfigGroup):
             env_str("OPENROUTER_UTILITY_MODELS", default=_DEFAULT_UTILITY_MODELS)
         )
     )
-    # Context window per model id, in tokens. Used to size prompts instead of a
-    # fixed character budget, because the model that answers may be any entry of
-    # the fallback chain.
+    # Context window per model id, in tokens (sizes prompts adaptively).
     context_windows: Annotated[dict[str, int], NoDecode] = Field(
         default_factory=lambda: _parse_context_windows(
             env_str(
@@ -109,13 +104,11 @@ class GenerationSettings(ConfigGroup):
 class TokenSettings(ConfigGroup):
     """Per-task ``max_tokens`` budgets.
 
-    ``as_dict()`` preserves the historical ``MAX_TOKENS["answer"]`` access
-    pattern while new code can use ``settings.tokens.answer``.
+    ``as_dict()`` preserves the historical ``MAX_TOKENS["answer"]`` access pattern.
     """
 
     answer: int = 700
-    # Thinking mode needs a larger output budget: hidden reasoning tokens are
-    # billed inside the same completion and would otherwise starve the answer.
+    # Thinking mode needs a larger budget: hidden reasoning shares the completion.
     answer_thinking: int = 2000
     no_context: int = 1200
     no_context_thinking: int = 2200

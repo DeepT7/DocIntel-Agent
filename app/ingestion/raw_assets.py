@@ -1,23 +1,4 @@
-"""Raw asset storage for tables and images (the "stub + pointer" design).
-
-Images and tables are no longer embedded as text into the vector index. Instead
-their full, original content is stored on disk in the local asset store, and only
-a compact, context-rich *stub* chunk (``table_stub`` / ``image_stub``) is embedded
-for retrieval. A later Agent tool can read the raw content back by ``asset_id``.
-
-Layout (all under ``ASSETS_DIR``, i.e. ``data/index/assets``):
-
-    images/<file_id>/...            file names produced by ``app.ingestion.assets``
-    tables/<file_id>.json           full raw tables (headers + rows) keyed by id
-
-Identifiers are deterministic so re-indexing the same file yields the same ids:
-
-    table_id  = f"{file_id}_{section_id}_t{index}"
-    image_id  = f"{file_id}_{section_id}_p{index}"
-
-This module only deals with the *raw* JSON manifests and id generation. The chunk
-stubs and vector payloads are produced by ``app.ingestion.chunking``.
-"""
+"""Raw asset storage for tables and images (stub chunks on disk, raw content by id)."""
 
 from __future__ import annotations
 
@@ -89,11 +70,7 @@ def load_tables(file_id: str, *, out_dir: Path | None = None) -> list[dict]:
 
 
 def read_raw_table(table_id: str, *, out_dir: Path | None = None) -> dict | None:
-    """Look up one raw table by its deterministic id.
-
-    The id encodes the file, so we can resolve the manifest without a scan.
-    The leading 32 characters are the md5 ``file_id`` (see ``identity``).
-    """
+    """Look up one raw table by its deterministic id (first 32 chars are the file_id)."""
     file_id = table_id[:32] if len(table_id) >= 32 else ""
     if not file_id:
         return None
@@ -109,13 +86,7 @@ def read_raw_image(
     *,
     out_dir: Path | None = None,
 ) -> dict | None:
-    """Resolve one stored image to its metadata plus an absolute file path.
-
-    Accepts either the deterministic ``image_id`` (``<file_id>_<section>_p<n>``,
-    which encodes the file id in its first 32 characters) or an ``image_path``
-    like ``images/<file_id>/<name>.png``. Returns the manifest record with an
-    added ``abs_path`` when the file exists on disk, else ``None``.
-    """
+    """Resolve one stored image to its metadata plus an absolute file path."""
     file_id = str(image_id)[:32] if len(str(image_id)) >= 32 else ""
     name = ""
     if not file_id and image_path:
@@ -134,8 +105,7 @@ def read_raw_image(
     except (json.JSONDecodeError, OSError):
         return None
     assets = data.get("assets") or []
-    # Chunk ids are ``<file>_<section>_p<n>``; the manifest names assets by file
-    # name, so ``n`` maps to the kept-asset index.
+    # Chunk ids ``<file>_<section>_p<n>`` map ``n`` to the kept-asset index.
     ordinal = _IMAGE_CHUNK_ID_RE.fullmatch(str(image_id))
     for index, asset in enumerate(assets):
         if name and asset.get("file_name") == name:

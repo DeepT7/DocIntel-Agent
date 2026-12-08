@@ -23,9 +23,7 @@ REPORT_PATH = settings.paths.output_dir / "eval_report.json"
 CORPUS_PATH = settings.paths.chunks_dir / "corpus.jsonl"
 
 
-# --------------------------------------------------------------------------- #
 # Data
-# --------------------------------------------------------------------------- #
 def load_questions(path: str | None = None) -> list[dict]:
     path = Path(path or settings.paths.eval_questions)
     doc = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -50,12 +48,7 @@ def _load_section_index() -> dict[tuple[str, str], list[str]]:
 
 
 def resolve_gold_by_section(questions: list[dict]) -> dict:
-    """Re-point gold chunk_ids to the current corpus using (url, section_heading).
-
-    Gold is defined by *where the answer lives*, not by a chunk_id that shifts
-    whenever the chunker changes. Questions whose section is missing keep their
-    stored ids and are reported.
-    """
+    """Re-point gold chunk_ids to the current corpus via (url, section_heading)."""
     index = _load_section_index()
     resolved = 0
     missing = []
@@ -82,9 +75,7 @@ def _save_cache(cache: dict) -> None:
     CACHE_PATH.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
 
 
-# --------------------------------------------------------------------------- #
 # Scoring
-# --------------------------------------------------------------------------- #
 def first_relevant_question(retrieved_ids: list[str], gold_ids: set[str]) -> int | None:
     """Return the 1-based rank of the first gold chunk; None if absent."""
     for rank, chunk_id in enumerate(retrieved_ids, start=1):
@@ -106,9 +97,7 @@ def score_one(retrieved_ids: list[str], gold_ids: set[str]) -> dict:
     }
 
 
-# --------------------------------------------------------------------------- #
 # Retrieval (cached so changing metrics does not call the API again)
-# --------------------------------------------------------------------------- #
 def _cache_key(retriever_name: str, top_k: int, question_id: str) -> str:
     return f"{retriever_name}|{top_k}|{question_id}"
 
@@ -184,9 +173,7 @@ def evaluate_retriever(
     return rows
 
 
-# --------------------------------------------------------------------------- #
 # Aggregation
-# --------------------------------------------------------------------------- #
 METRIC_KEYS = ["hit", "recall", "precision", "mrr"]
 
 
@@ -216,9 +203,7 @@ def _print_summary(name: str, k: int, summary: dict) -> None:
     print(f"  latency/query: {summary['latency_ms']:.2f} ms")
 
 
-# --------------------------------------------------------------------------- #
 # Main
-# --------------------------------------------------------------------------- #
 def main():
     parser = argparse.ArgumentParser(description="Evaluate retrievers on the eval question set.")
     parser.add_argument("--retriever", choices=[*RETRIEVERS, "all"], default="all")

@@ -1,52 +1,14 @@
-"""Canonical section tree for indexed documents.
-
-Why this module exists
-----------------------
-The old retrieval code identified a section by its *raw heading text*
-(``section_heading``). That breaks for several reasons:
-
-* PDF headings carry Markdown decoration (``**4.1 Experimental Setup**``).
-* Tables get a synthetic suffix (``**4.1 Experimental Setup** (Table)``), so a
-  heading lookup silently misses the table.
-* A heading with no direct body text (``2 Background``) never appeared in the
-  chunk-derived outline, even though its child sections did.
-* Two sections can share a heading name; raw text cannot tell them apart.
-* A parent heading did not expand to its child sections.
-
-Instead, ingestion stores a **materialized path** per chunk::
-
-    section_id:        "s4.1"
-    section_ancestors: ["s4", "s4.1"]
-    section_titles:    ["4 Experiments", "4.1 Setup"]
-    section_depths:    [1, 2]
-
-``section_id`` keeps the document's printed section number when it is
-consistent with the parent path (``4`` -> ``s4``, ``4.1`` -> ``s4.1``).
-Unnumbered headings and numbered list items under a different wrapper get a
-structural fallback (``x1``, ``s4.x1``, ``sF.x1``); duplicate printed paths get
-a ``-2`` suffix. This keeps the intuitive ``s4.1`` id while remaining unique and
-stable even when heading text is duplicated or unnumbered.
-
-A query for ``s4`` matches every chunk whose ``section_ancestors`` contains
-``s4`` -- i.e. the whole subtree. A query for ``s4.1`` matches just that branch,
-including its table chunks because tables share their section's id.
-
-The Document Card stores the same tree as ``outline_tree``. Retrieval reads it
-from the card (RAM-cached) instead of scrolling Qdrant on every turn.
-"""
+"""Canonical section tree built from each chunk's materialized section path."""
 
 from __future__ import annotations
 
 import re
 
-# Bump OUTLINE_VERSION (app/core/config/ingestion.py) when the tree shape or
-# metadata changes; cards without the current version are rebuilt from Qdrant
-# during sync.
+# Bump OUTLINE_VERSION (app/core/config/ingestion.py) when the tree shape changes.
 
 _MARKDOWN_MARKS = re.compile(r"\*+")
 _WHITESPACE = re.compile(r"\s+")
-# A leading section number: "1", "2.1", "A.1", "B.2.3". The title must follow
-# after whitespace, so identifiers like "3D Gaussian" are not treated as numbers.
+# Leading section number ("2.1", "A.1") followed by whitespace + title.
 _SECTION_NUMBER = re.compile(r"^((?:\d+|[A-Za-z])(?:\.\d+)*)\.?\s+(.+)$")
 
 
@@ -57,11 +19,7 @@ def clean_heading(text: str) -> str:
 
 
 def split_section_number(text: str) -> tuple[str, str]:
-    """Split ``"4.1 Experimental Setup"`` into ``("4.1", "Experimental Setup")``.
-
-    The number is presentation metadata only; section ids are structural. When
-    the heading has no leading number, the number is empty.
-    """
+    """Split ``"4.1 Setup"`` into ``("4.1", "Setup")``; number is empty if absent."""
     match = _SECTION_NUMBER.match(text or "")
     if not match:
         return "", (text or "").strip()
@@ -86,13 +44,7 @@ def _node(
 
 
 def _child_number(parent_number: str, parent: dict) -> str:
-    """Derive a number for an unnumbered child from its parent's position.
-
-    Only a parent that already has a number can lend one, and the child index is
-    the number of siblings already attached. This keeps unnumbered headings
-    referable ("3.2") without inventing a number for a top-level untitled root,
-    which has no stable numerator to extend.
-    """
+    """Derive ``parent.number.index`` for an unnumbered child (empty if parent has none)."""
     parent_number = str(parent_number or "").strip()
     if not parent_number:
         return ""
@@ -101,13 +53,7 @@ def _child_number(parent_number: str, parent: dict) -> str:
 
 
 def build_section_tree(chunks: list[dict]) -> list[dict]:
-    """Build the nested outline from chunk section metadata.
-
-    Chunks are expected in reading order and carry ``section_ancestors``,
-    ``section_titles``, ``section_depths`` and (optionally) ``section_numbers``.
-    A parent section with no direct chunk still appears because every descendant
-    chunk carries the full ancestor path.
-    """
+    """Build the nested outline from chunk section metadata (full ancestor paths)."""
     nodes: dict[str, dict] = {}
     roots: list[dict] = []
 
@@ -137,9 +83,6 @@ def build_section_tree(chunks: list[dict]) -> list[dict]:
                 number = split_section_number(title)[0]
             parent_id = ids[index - 1] if index > 0 else None
             if not number and parent_id and parent_id in nodes:
-                # A printed number is often only on a top-level heading. Carry
-                # the enclosing number down so an unnumbered subsection keeps a
-                # stable reference ("3.2" under "3") instead of an empty number.
                 number = _child_number(nodes[parent_id].get("number"), nodes[parent_id])
             node = _node(
                 section_id,
@@ -159,11 +102,7 @@ def build_section_tree(chunks: list[dict]) -> list[dict]:
 
 
 def flatten_sections(tree: list[dict]) -> list[dict]:
-    """Depth-first, reading-order view of the tree (no ``children`` key).
-
-    Each entry also carries ``breadcrumb`` (its ancestor titles joined by ``>``),
-    which lets callers tell two same-numbered sections apart.
-    """
+    """Depth-first flattened outline with ``breadcrumb`` (no ``children`` key)."""
     flat: list[dict] = []
 
     def walk(nodes: list[dict], ancestors: list[str]) -> None:

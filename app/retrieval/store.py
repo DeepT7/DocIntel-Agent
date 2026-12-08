@@ -1,50 +1,4 @@
-"""Shared Qdrant client.
-
-Embedded Qdrant (path mode) allows only one client per storage folder, so the
-whole process must share a single instance. Retrieval and folder syncing both go
-through ``get_client`` to avoid "storage already accessed" errors.
-
-Why the error happens
----------------------
-Embedded Qdrant keeps an advisory file lock (``output/qdrant_db/.lock``) while a
-client is open. A second process that tries to open the same folder gets::
-
-    RuntimeError: Storage folder ... is already accessed by another instance
-
-This is by design: embedded mode has no server, so two writers to the same files
-would corrupt the store. The usual causes are:
-
-* the API server is already running (so the CLI/eval cannot open the DB), or
-* ``uvicorn --reload`` starts a new worker before the old one released the lock, or
-* a previous process crashed on a filesystem that does not release advisory locks
-  (e.g. a Windows drive mounted under WSL) and left a stale lock behind.
-
-What this module does about it
-------------------------------
-* retries briefly, so the short hand-over window of a reload does not fail;
-* records the owner pid in ``output/qdrant_db/.docintel.pid`` so it can both
-  name the holder and tell a *live* lock from a *stale* one;
-* clears the lock automatically when the owning process is dead;
-* otherwise raises a short, actionable message instead of the raw traceback.
-
-Process-lifetime lock
----------------------
-Embedded Qdrant already takes its own ``.lock`` (via ``portalocker``), but on a
-network/mounted filesystem (e.g. a Windows drive under WSL) that advisory lock
-can be silently ignored, letting a second process open the same folder and
-``delete_collection`` under the first one — which still holds the old collection
-in RAM. To fail fast before that happens, the first ``get_client()`` in embedded
-mode also takes a cross-platform ``filelock`` on ``.instance.lock`` (with pid
-recorded inside it) and holds it until the process exits. A second process gets
-``EmbeddedStoreLocked`` immediately instead of corrupting the store. The lock is
-released in ``_close`` (atexit), never per write.
-
-For true concurrent access (server + CLI + eval at the same time), run a Qdrant
-server and set ``QDRANT_URL`` (see ``app/core/config.py``).
-
-Run ``python -m app.retrieval.store`` to see who holds the lock, or
-``python -m app.retrieval.store --stop`` to stop that process.
-"""
+"""Shared Qdrant client: one embedded instance per process, with retry, owner pid, stale-lock recovery, and a lifetime filelock."""
 
 import atexit
 import os
@@ -66,19 +20,13 @@ from app.core.config import (
 
 _client: QdrantClient | None = None
 
-# FastAPI runs sync endpoints in a thread pool, so several requests may call
-# ``get_client`` concurrently. Without this lock they all see ``_client is None``,
-# one wins the embedded lock and the rest fail with "already accessed ... (in this
-# process)". Double-checked locking makes creation atomic.
+# Sync endpoints run in threads, so double-checked locking keeps client creation atomic.
 _client_lock = threading.Lock()
 
-# Marker written while THIS process holds the embedded storage lock. Qdrant's own
-# ``.lock`` holds an anonymous advisory lock with no owner info, so this file is
-# how we name the holder and tell a stale lock from a live one.
+# Marker written while THIS process holds the lock, so we can name the holder.
 _PID_FILE = QDRANT_PATH / ".docintel.pid"
 
-# Process-lifetime instance lock for embedded mode (see module docstring). Holds
-# the owner pid inside the file so a second process can name the holder.
+# Process-lifetime instance lock for embedded mode; holds the owner pid inside.
 _INSTANCE_LOCK_PATH = QDRANT_PATH / ".instance.lock"
 _instance_lock: FileLock | None = None
 
@@ -86,8 +34,7 @@ _instance_lock: FileLock | None = None
 class EmbeddedStoreLocked(RuntimeError):
     """Another live process owns the embedded store; refuse to touch it."""
 
-# A reload or a quick restart may take a moment to release the lock; retry a few
-# times before declaring a real conflict.
+# Retry briefly so a reload/quick restart can release the lock first.
 _OPEN_RETRIES = STORE_OPEN_RETRIES
 _OPEN_RETRY_DELAY = STORE_OPEN_RETRY_DELAY
 
@@ -154,11 +101,7 @@ def _holder_pid() -> int | None:
 
 
 def _clear_stale_lock() -> None:
-    """Remove the leftover lock + marker of a dead owner (unclean exit).
-
-    Only ever called after confirming the recorded owner is gone, so a live
-    client's lock is never removed (which would let two writers corrupt the DB).
-    """
+    """Remove the leftover lock + marker of a dead owner (only after confirming it is gone)."""
     for path in (_lock_path(), _PID_FILE):
         try:
             path.unlink()
@@ -169,8 +112,7 @@ def _clear_stale_lock() -> None:
 def _locked_message(last_error: BaseException | None) -> RuntimeError:
     holder = _holder_pid()
     if holder and holder == os.getpid():
-        # Another thread in this process already opened it; get_client() should
-        # normally return that instance, so this only happens on misuse.
+        # Another thread in this process already opened it (misuse).
         detail = "already held by this process"
         hint = "use app.retrieval.store.get_client() instead of creating a client."
     elif holder:
@@ -203,10 +145,7 @@ def _open_embedded() -> QdrantClient:
             last_error = error
             marker = _read_marker_pid()
             if marker is not None and not _pid_alive(marker):
-                # Our marker says the owner is gone. Double-check that no live
-                # process actually holds `.lock` before touching it: unlinking a
-                # lock a live client still holds would let two writers corrupt
-                # the store.
+                # Marker owner is gone: confirm no live holder before clearing the lock.
                 if _find_lock_holder() is None:
                     _clear_stale_lock()
                     continue
@@ -227,12 +166,7 @@ def _instance_holder() -> int | None:
 
 
 def _acquire_instance_lock() -> FileLock:
-    """Take the process-lifetime embedded lock, or fail fast with a clear reason.
-
-    ``timeout=0`` means no waiting: a second process must not start work that it
-    would only fail halfway through. The holder's pid is written after acquiring
-    so a later process can name it.
-    """
+    """Take the process-lifetime embedded lock, or fail fast (``timeout=0``) with a clear reason."""
     global _instance_lock
     if _instance_lock is not None and _instance_lock.is_locked:
         return _instance_lock
@@ -291,8 +225,7 @@ def get_client() -> QdrantClient:
         if QDRANT_URL:
             _client = QdrantClient(url=QDRANT_URL)
         else:
-            # Take the lifetime lock BEFORE opening so a second process cannot
-            # race into the folder and reset the collection under this one.
+            # Take the lifetime lock before opening so a second process cannot reset the collection.
             _acquire_instance_lock()
             try:
                 _client = _open_embedded()

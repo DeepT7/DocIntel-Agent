@@ -1,11 +1,4 @@
-"""Tiny in-process background job registry.
-
-Long operations (summarize a large document, embed a folder) return a job id immediately 
-and are polled for status, instead of blocking the caller.
-
-Deliberately minimal: threads + a dict. No persistence, no external queue. If the
-workload grows, swap this module for a real queue without touching capabilities.
-"""
+"""Tiny in-process background job registry (threads + a dict, no persistence)."""
 
 import threading
 import time

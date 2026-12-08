@@ -1,15 +1,4 @@
-"""Index maintenance: prune stale scopes and orphaned registry/insight files.
-
-Three modes, all sharing ``prune_scope``:
-
-* manual prune       — ``POST /api/prune?scope=...`` drops one folder's data.
-* automatic prune    — ``prune_stale_scopes`` drops scopes unused past a TTL.
-* orphan cleanup     — ``prune_orphans`` drops registry/insight files with no scope.
-
-``prune_scope`` is idempotent: it only touches what that folder owns (Qdrant
-points, raw table/image assets, file_state/scope_state rows, its registry file and
-its insights), and a missing scope is a no-op.
-"""
+"""Index maintenance: prune stale scopes and orphaned registry/insight files."""
 
 from __future__ import annotations
 
@@ -100,10 +89,7 @@ def _scope_last_used(scope_state: dict, file_rows: list[dict]) -> float:
 
 
 def prune_stale_scopes(*, ttl_days: float | None = None, dry_run: bool = False) -> dict:
-    """Drop scopes whose last activity is older than ``ttl_days``.
-
-    Skipped entirely when ``ttl_days`` is None or <= 0, so the auto path is opt-in.
-    """
+    """Drop scopes whose last activity is older than ``ttl_days``."""
     days = SCOPE_TTL_DAYS if ttl_days is None else ttl_days
     if not days or days <= 0:
         return {"pruned": [], "skipped": "ttl_disabled"}

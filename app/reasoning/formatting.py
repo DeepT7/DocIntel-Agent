@@ -5,17 +5,14 @@ from app.core.models import RetrievedChunk
 
 
 def format_context(results: list[RetrievedChunk]) -> str:
-    """
-    Format the context from the search results into a string that can be used for answering the question.
-    """
+    """Render search results as ``[Source N]`` blocks for the answer prompt."""
     context_parts = []
     for i, result in enumerate(results, start=1):
         title = result.get("title", "No Title")
         url = result.get("url", "No URL")
         text = result.get("text", "")
         if result.get("external"):
-            # Web result: no section, breadcrumbs or cosine score to show, and
-            # the URL is what the user needs to verify the claim.
+            # Web result: show the URL instead of section/score.
             context_parts.append(
                 f"[Source {i}]\n"
                 f"Title: {title}\n"
@@ -30,12 +27,9 @@ def format_context(results: list[RetrievedChunk]) -> str:
             result.get("section_titles") or result.get("breadcrumbs") or []
         )
         score = result.get("score", 0.0)
-        # The id lets the model call read_section for this exact section when the
-        # context fragment is not enough, without a list_sections round trip.
+        # The section id lets the model call read_section without a list_sections trip.
         section_id = result.get("section_id") or ""
-        # The number lets it map "mục 2" straight to a section id; the clean
-        # title above is stripped of it, so without this line the model has to
-        # list sections just to learn which id carries number 2.
+        # The number lets it map "mục 2" to a section id (the clean title drops it).
         section_number = str(result.get("section_number") or "").strip()
         number_line = f"Section number: {section_number}\n" if section_number else ""
         context_part = (

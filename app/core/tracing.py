@@ -1,10 +1,4 @@
-"""Optional Langfuse tracing helpers.
-
-Tracing is opt-in: it is enabled only when LANGFUSE_PUBLIC_KEY and
-LANGFUSE_SECRET_KEY are set, and not disabled via the official SDK switch
-LANGFUSE_TRACING_ENABLED=false. When it is disabled every helper below is a
-no-op, so the pipeline behaves exactly as if Langfuse were not installed.
-"""
+"""Optional Langfuse tracing helpers (no-ops when tracing disabled)."""
 
 import contextlib
 import os
@@ -25,12 +19,7 @@ TRACING_ENABLED = tracing_enabled()
 
 
 def observe(name: str, **kwargs):
-    """Decorator that wraps a function in a Langfuse span (no-op if disabled).
-
-    Example:
-        @observe("retrieve_node")
-        def retrieve_node(state): ...
-    """
+    """Decorator wrapping a function in a Langfuse span (no-op if disabled)."""
     if not TRACING_ENABLED:
         return lambda fn: fn
     try:
@@ -63,11 +52,7 @@ def update_current_span(*, input: Any = None, output: Any = None, **metadata: An
 
 
 class _NoopSpan:
-    """Stand-in for a Langfuse span when tracing is off or unavailable.
-
-    Yields a real object (never ``None``) so callers can keep using
-    ``span.update(...)`` unconditionally without crashing the tool loop.
-    """
+    """Stand-in for a Langfuse span when tracing is off; always yields an object."""
 
     def update(self, *_args: Any, **_kwargs: Any) -> None:
         return None
@@ -81,14 +66,7 @@ def _noop_span():
 def tool_span(name: str, args: Any):
     """Context manager recording one tool call as a Langfuse child span.
 
-    Usage:
-        with tool_span(name, args) as span:
-            output = handler(...)
-            span.update(output=output)
-
-    Always yields an object exposing ``update(...)``; when tracing is disabled
-    or the SDK fails, it is a no-op stand-in rather than ``None``, so a tool
-    call behaves exactly as if Langfuse were not installed.
+    Always yields an object with ``update(...)`` (a no-op stand-in when disabled).
     """
     if not TRACING_ENABLED:
         return _noop_span()
@@ -115,12 +93,7 @@ def set_trace_io(*, input: Any = None, output: Any = None) -> None:
 
 
 def trace_context(**attributes: Any):
-    """Group spans into one trace with session/user/tags (no-op if disabled).
-
-    Usage:
-        with trace_context(session_id="run-1", tags=["rag"]):
-            graph.invoke(...)
-    """
+    """Group spans into one trace with session/user/tags (no-op if disabled)."""
     if not TRACING_ENABLED:
         return contextlib.nullcontext()
     try:

@@ -1,24 +1,4 @@
-"""Convert supported documents to canonical Markdown, then to ordered blocks.
-
-Every format is first normalised to one canonical Markdown string; a single
-parser then turns that Markdown into ordered blocks:
-
-    {"type": "heading", "level": int, "text": str}
-    {"type": "text",    "text": str}
-    {"type": "table",   "rows": [[str, ...], ...]}
-    {"type": "picture", "text": str}
-
-Canonicalisation per format:
-- ``.md`` / ``.markdown``          -> used as-is (already canonical)
-- ``.html`` / ``.htm``             -> boilerplate removed, then MarkItDown
-- ``.docx`` / ``.pptx`` / ``.txt`` -> MarkItDown (Microsoft)
-- ``.pdf``                         -> pymupdf4llm (PyMuPDF)
-- anything else                    -> rejected (the scanner never enqueues it)
-
-Keeping tables as blocks lets the chunker (a) preserve their position,
-(b) treat each table as one atomic unit, and (c) attach a textual caption so
-the table is semantically retrievable.
-"""
+"""Convert supported documents to canonical Markdown, then to ordered blocks."""
 
 from __future__ import annotations
 
@@ -83,13 +63,7 @@ def _parse_markdown_table(lines: list[str]) -> list[list[str]]:
 # Canonical Markdown
 # --------------------------------------------------------------------------- #
 def _normalize_markdown(text: str) -> str:
-    """Make converter output stable before it is parsed into blocks.
-
-    MarkItDown/PDF output can contain HTML comments, image references, ``<br>``
-    tags and non-breaking spaces. They add noise to chunk text, so they are
-    removed here. Fenced code and PyMuPDF4LLM's picture markers are protected
-    first so their contents (including HTML comments in code samples) survive.
-    """
+    """Make converter output stable before it is parsed into blocks."""
     text = text.replace("\r\n", "\n").replace("\r", "\n")
 
     fences: list[str] = []
@@ -162,12 +136,7 @@ def canonical_markdown(path: Path) -> str:
 
 
 def _check_pdf_readable(path: Path, pymupdf_module) -> None:
-    """Fail early with a clear message for encrypted/corrupt PDFs.
-
-    Without this, ``pymupdf4llm.to_markdown`` raises an opaque
-    ``TypeError: 'NoneType' object is not subscriptable`` for a password-locked
-    PDF, which tells the user nothing.
-    """
+    """Fail early with a clear message for encrypted/corrupt PDFs."""
     try:
         document = pymupdf_module.open(str(path))
     except Exception as error:
@@ -289,12 +258,7 @@ def _blocks_from_markdown(text: str) -> list[dict]:
 
 
 def _pdf_page_markdowns(path: Path) -> list[tuple[int, str]] | None:
-    """Canonical Markdown per PDF page as ``(page_number, markdown)``.
-
-    ``page_chunks=True`` is the only reliable source of PDF page boundaries: the
-    flattened ``to_markdown`` output loses them. Returns ``None`` when PyMuPDF4LLM
-    is unavailable or yields nothing, so the caller can fall back to one string.
-    """
+    """Canonical Markdown per PDF page as ``(page_number, markdown)``; None on failure."""
     try:
         import pymupdf
         import pymupdf4llm
@@ -328,13 +292,7 @@ _SLIDE_MARKER_RE = re.compile(r"<!--\s*Slide number:\s*(\d+)\s*-->")
 
 
 def _split_slides(path: Path) -> list[tuple[int, str]] | None:
-    """Canonical Markdown per PPTX slide as ``(slide_number, markdown)``.
-
-    MarkItDown marks each slide with ``<!-- Slide number: N -->``, but
-    ``_normalize_markdown`` would strip that comment. Split on the markers first,
-    then normalise each slide's body. ``None`` when the format is not PPTX or the
-    markers are absent.
-    """
+    """Canonical Markdown per PPTX slide as ``(slide_number, markdown)``; None if not PPTX."""
     try:
         markdown = _markitdown().convert(str(path)).markdown or ""
     except Exception:
@@ -356,11 +314,7 @@ def _tag_page(blocks: list[dict], page: int) -> list[dict]:
 
 
 def extract_blocks(path: Path) -> list[dict]:
-    """Return ordered blocks (headings, text, tables) for a supported file.
-
-    Paginated formats carry a 1-indexed ``page`` on every block: PDF -> PDF page,
-    PPTX -> slide number. Other formats have no page boundaries and omit ``page``.
-    """
+    """Return ordered blocks (headings, text, tables) with a 1-indexed page for PDF/PPTX."""
     suffix = path.suffix.lower()
     if suffix == ".pdf":
         pages = _pdf_page_markdowns(path)

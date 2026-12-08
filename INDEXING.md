@@ -67,8 +67,7 @@ design's boundaries.
 | `app/indexing/pipeline.py` | `apply_changes()` | Bridges one debounced batch to `index_paths()` / `remove_paths()`, `sync_outlines()`, and the cache. Hash-confirms before re-indexing, so `touch` / duplicate events are free. |
 | `app/indexing/content.py` | `read_content()`, `ContentError` | **Mechanism 4.** Reads one file on demand, confined to the scope (blocks `../`), decodes UTF-8 text or returns base64, caps the read at `CONTENT_MAX_BYTES`. |
 | `app/indexing/manager.py` | `IndexManager`, `get_manager()` | Process-wide facade: start/stop watcher, status, tree, raw read. |
-| `app/ingestion/folder.py` | `index_paths()`, `remove_paths()`, `sync_folder()` | Existing chunker/embedder, refactored so one file can be indexed without scanning the folder. `sync_folder()` now uses the metadata cache for change detection. |
-| `app/ingestion/assets.py` | `extract_assets()`, `sync_assets()`, `remove_assets()` | Smart visual-asset stage: extracts PDF picture regions / Office media, filters icons, logos, rules, blank and repeated template images, writes `data/index/assets/<file_id>/` + `manifest.json`. Best-effort: failures never block text indexing. |
+| `app/ingestion/folder.py` | `index_paths()`, `remove_paths()`, `sync_folder()` | Existing chunker/embedder, refactored so one file can be indexed without scanning the folder. `sync_folder()` now uses the metadata cache for change detection. || `app/ingestion/assets.py` | `extract_assets()`, `sync_assets()`, `remove_assets()` | Smart visual-asset stage: extracts PDF picture regions / Office media, filters icons, logos, rules, blank and repeated template images, writes `data/index/assets/<file_id>/` + `manifest.json`. Best-effort: failures never block text indexing. |
 
 ```python
 class IndexManager:
@@ -131,6 +130,11 @@ Change detection order (cheapest first):
 
 The old JSON manifest is no longer written or read: `file_state` is the single
 source of truth for change detection.
+
+`index_version` (in `app/core/config/ingestion.py`) forces a full re-index when
+extraction/chunking changes, even for unchanged files. Bump it after a chunker
+change — e.g. when chunk payloads started carrying the integer `page` (PDF page /
+PPTX slide) — so stored points are rebuilt with the new fields.
 
 ---
 

@@ -1,9 +1,4 @@
-"""Placeholder filling shared by every prompt module.
-
-Templates use explicit ``__NAME__`` tokens. ``_fill`` substitutes them in ONE
-regex pass, so a substituted value is never rescanned: a document containing a
-literal ``__TEXT__`` stays unchanged.
-"""
+"""Placeholder filling shared by every prompt module (one regex pass)."""
 
 import re
 
@@ -20,9 +15,6 @@ def _fill(template: str, **values) -> str:
 
 
 def _block(template: str) -> str:
-    """An optional policy block, followed by one blank line.
-
-    An absent block returns ``""`` so the shared body has no stray gap.
-    """
+    """An optional policy block followed by one blank line (``""`` when absent)."""
     text = template.strip("\n")
     return f"{text}\n\n" if text else ""

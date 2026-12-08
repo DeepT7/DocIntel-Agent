@@ -1,21 +1,4 @@
-"""Whole-document summary tool: ``get_document_insight``.
-
-Vector retrieval returns only the chunks that match the question, which is the
-wrong shape for "summarize this file" / "what is this document about": the
-answer needs the whole document, not the best-matching fragments.
-
-The summary itself is the existing Insight capability
-(``app.capabilities.insights``): a cached, map-reduced overview per document.
-This module only wraps it as an agent tool, so the split stays the same as
-``read_raw_table``:
-
-* the capability owns the work (read chunks, map-reduce, cache by content hash);
-* the tool owns the LLM contract (argument schema, description, bounded output).
-
-The tool deliberately exposes none of the pipeline's internals (cache paths,
-hash keys, chunk ids): the model names a document from
-``<available_documents>`` and gets Markdown back.
-"""
+"""Whole-document summary tool: ``get_document_insight``."""
 
 from __future__ import annotations
 
@@ -29,15 +12,7 @@ from app.tools.registry import register_tool
 
 
 class GetDocumentInsightArgs(BaseModel):
-    """Arguments for ``get_document_insight``.
-
-    ``path`` is the relative path exactly as listed in ``<available_documents>``
-    (for example ``papers/foo.pdf``), not a bare file name and not an absolute
-    path: chunk lookups are keyed by ``(scope root, relative path)``.
-
-    ``refresh`` forces a rebuild when the cached summary is believed current —
-    useful after the user says a document changed without a re-index.
-    """
+    """Arguments for ``get_document_insight`` (document path and refresh flag)."""
 
     path: str = Field(
         ...,
@@ -53,11 +28,7 @@ class GetDocumentInsightArgs(BaseModel):
 
 
 def _document_insight(rel_path: str, ctx: ToolContext, *, refresh: bool = False) -> dict:
-    """Cached summary when fresh, otherwise build one — the tool's core logic.
-
-    Separated from the handler so it can be tested and reused without going
-    through the registry.
-    """
+    """Return a cached summary when fresh, otherwise build one."""
     scope = ctx.scope_dir
     if not scope:
         return {"error": "No document scope is open for this turn."}

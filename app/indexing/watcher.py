@@ -1,10 +1,4 @@
-"""Mechanism 3 — real-time file-system watcher.
-
-Prefers ``watchdog`` OS events (``on_created``, ``on_modified``, ``on_deleted``,
-``on_moved``), debounced per path. When watchdog is not installed (or cannot
-watch the path, e.g. some network shares), it falls back to a lightweight
-metadata poller that only ``stat``s files — it never reads contents.
-"""
+"""Real-time file-system watcher (watchdog events, with a metadata polling fallback)."""
 
 from __future__ import annotations
 

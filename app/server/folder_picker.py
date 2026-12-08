@@ -1,11 +1,4 @@
-"""Native folder picker for the local UI.
-
-The browser cannot reveal an absolute folder path, so the local server opens the
-OS dialog itself and returns the chosen path. Under WSL (and native Windows) the
-Modern Explorer folder dialog is opened through PowerShell + IFileOpenDialog so
-the user sees the normal Windows sidebar, breadcrumb and search. On other
-platforms tkinter's directory dialog is used.
-"""
+"""Native OS folder picker used by the local server."""
 
 from __future__ import annotations
 
@@ -32,9 +25,7 @@ finally:
 print(path or "")
 """
 
-# IFileOpenDialog (CLSID DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7) with
-# FOS_PICKFOLDERS (0x20) | FOS_FORCEFILESYSTEM (0x40). The dialog is owned by
-# the foreground window so it opens on top of the browser.
+# IFileOpenDialog with FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM, owned by the foreground window.
 _POWERSHELL_SCRIPT = r"""
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -TypeDefinition @"

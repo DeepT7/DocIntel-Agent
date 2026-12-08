@@ -1,12 +1,4 @@
-"""Agent tool: ``search_text`` — literal substring lookup over the indexed chunks.
-
-``vector_search`` fuses dense + sparse BM25, but BM25 is tokenized: ``[29]``
-becomes ``29`` and matches ``29%``/``page 29``/``2029`` as well. For exact
-labels, citation markers, or codes (``ALG-3``, ``QĐ-123/2025``) that is noise,
-not a hit. This tool deliberately does **not** use ``MatchText``: it scrolls the
-scope's payloads (text only, no vectors) and applies a case-insensitive Python
-substring match, which is exact by construction and needs no re-index.
-"""
+"""Agent tool: ``search_text`` — literal substring lookup over indexed chunks."""
 
 from __future__ import annotations
 
@@ -18,7 +10,7 @@ from app.retrieval.store import get_client
 from app.tools.base import ToolContext
 from app.tools.registry import register_tool
 
-# Only the fields a hit needs: enough to name the location and quote it.
+# Only the payload fields a hit needs.
 _PAYLOAD_FIELDS = [
     "chunk_id",
     "path",
@@ -34,7 +26,7 @@ _SNIPPET_RADIUS = 120
 
 
 def _snippet(text: str, needle: str, radius: int = _SNIPPET_RADIUS) -> str:
-    """The matched span with a little context, ellipsised at the cut edges."""
+    """The matched span with surrounding context, ellipsised at the edges."""
     index = text.lower().find(needle)
     if index < 0:
         return ""
@@ -54,11 +46,7 @@ def _matches(text: str, needle: str) -> bool:
 
 
 class SearchTextArgs(BaseModel):
-    """Arguments for ``search_text``.
-
-    ``query`` is a literal lookup, not a natural-language question — pass the
-    short identifier itself (``[29]``, ``CoG``, ``ALG-3``, ``QĐ-123/2025``).
-    """
+    """Arguments for ``search_text`` (literal query, optional doc, limit)."""
 
     query: str = Field(
         ...,
@@ -95,7 +83,7 @@ class SearchTextArgs(BaseModel):
     max_output_chars=6000,
 )
 def search_text_handler(args: SearchTextArgs, ctx: ToolContext) -> dict:
-    """Handler for the registered ``search_text`` tool (no embeddings, no VLM)."""
+    """Handler for the registered ``search_text`` tool."""
     needle = (args.query or "").strip()
     if not needle:
         return {"error": "Empty query.", "matches": []}

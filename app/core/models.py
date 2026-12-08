@@ -2,7 +2,7 @@ from typing import TypedDict
 
 try:  # Python 3.11+
     from typing import NotRequired
-except ImportError:  # pragma: no cover - Python 3.10 compatibility
+except ImportError:  # pragma: no cover - Python 3.10
     from typing_extensions import NotRequired
 
 
@@ -49,16 +49,15 @@ class RAGState(TypedDict):
     doc_paths: NotRequired[list[str]]
     top_k: NotRequired[int]
     allow_external: NotRequired[bool]
-    # Thinking mode: ask the generation model to reason before answering.
+    # Ask the model to reason before answering.
     thinking: NotRequired[bool]
     chat_history: NotRequired[list[dict]]
     intent: NotRequired[str]  # "chat" (small talk / meta) or "question"
     standalone_query: NotRequired[str]
-    queries: NotRequired[list[str]]  # router's sub-queries (multi-query retrieval)
+    queries: NotRequired[list[str]]  # router sub-queries (multi-query retrieval)
     retrieved_chunks: NotRequired[list[RetrievedChunk]]
     context: NotRequired[str]
     answer: NotRequired[str]
     sources: NotRequired[list[RetrievedChunk]]
-    # Web citations for the UI: ``{title, url, snippet}`` dicts, from the
-    # proactive fallback or from LLM ``web_search`` tool calls.
+    # Web citations for the UI: ``{title, url, snippet}`` dicts.
     external_sources: NotRequired[list[dict]]

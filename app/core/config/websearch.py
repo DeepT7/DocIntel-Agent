@@ -4,9 +4,7 @@ from .base import ConfigGroup, env_str
 
 
 class WebSearchSettings(ConfigGroup):
-    # Endpoint and key are read from the legacy unprefixed name so a plain
-    # ``TAVILY_API_KEY`` in .env works; the key can also be a SecretStr-like
-    # string in the environment only (never logged).
+    # Key read from the legacy ``TAVILY_API_KEY`` env name.
     tavily_api_key: str = env_str("TAVILY_API_KEY")
     tavily_url: str = "https://api.tavily.com/search"
     # "basic" or "advanced" Tavily search depth.

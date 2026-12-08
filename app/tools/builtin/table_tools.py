@@ -1,22 +1,4 @@
-"""Table pipeline helpers + the ``read_raw_table`` agent tool.
-
-Split of responsibilities:
-
-*Pipeline helpers* (deterministic, called by ``rag_graph`` on its own):
-  ``extract_table_references``  — "Table 2" / "Bảng 3.1" parsing for locking.
-  ``render_table_markdown``     — raw rows -> Markdown, truncated for context.
-  ``hydrate_table_stubs``       — append raw rows to retrieved stubs inline.
-  ``table_chunk_from_raw``      — raw table -> ``RetrievedChunk`` shaped dict.
-  ``available_tables``          — Document Card table manifest.
-
-*Agent tool* (the LLM calls this when context is truncated or a table is missing):
-  ``read_raw_table(asset_id, row_keyword, limit)`` — registered via
-  ``@register_tool``; reads the raw JSON table from the asset store and returns
-  headers + rows (optionally filtered by a row keyword, capped by ``limit``).
-
-Nothing here mutates the index: hydration only produces new chunk dicts, so the
-graph stays safe to retry.
-"""
+"""Table pipeline helpers plus the ``read_raw_table`` agent tool."""
 
 from __future__ import annotations
 
@@ -36,8 +18,7 @@ from app.ingestion import raw_assets
 from app.tools.base import ToolContext
 from app.tools.registry import register_tool
 
-# "Table 2", "Table 2.1", "Bảng A.1", "table 3a". The number shape matches the
-# caption regex used at ingestion (chunking.TABLE_RE), so payload values line up.
+# "Table 2", "Table 2.1", "Bảng A.1", "table 3a"; number shape matches ingestion's TABLE_RE.
 _TABLE_REF_RE = re.compile(
     r"(?<![\w-])(?:table|bảng|bang)\s*([A-Za-z]?\.?\d+(?:\.\d+)*[a-z]?)(?![\w])",
     re.IGNORECASE,
@@ -45,13 +26,8 @@ _TABLE_REF_RE = re.compile(
 
 _TABLE_ID_RE = re.compile(r"[0-9a-f]{32}_[A-Za-z0-9.\-]+_t\d+")
 
-# The default inline row budget: tables up to this size are hydrated fully and
-# need no tool call. Larger tables keep their first rows plus a tool hint.
 
-
-# --------------------------------------------------------------------------- #
 # Raw asset reader (module-level binding so tests can patch this name)
-# --------------------------------------------------------------------------- #
 read_raw_table = raw_assets.read_raw_table
 
 
@@ -97,12 +73,7 @@ def render_table_markdown(
     max_chars: int = TABLE_MAX_CHARS,
     tool_hint: bool = True,
 ) -> str:
-    """Render raw rows as Markdown, truncating very large tables.
-
-    When a table exceeds ``max_rows``/``max_chars`` the output ends with a
-    ``read_raw_table`` hint (unless ``tool_hint=False``), so the answer model can
-    request the remainder instead of silently losing rows.
-    """
+    """Render raw rows as Markdown, truncating very large tables."""
     if not table:
         return ""
     rows = table.get("rows") or []
@@ -144,13 +115,7 @@ def hydrate_table_stubs(
     max_chars: int = TABLE_MAX_CHARS,
     out_dir: Path | None = None,
 ) -> list[dict]:
-    """Append the raw Markdown table to every retrieved ``table_stub``.
-
-    ``rows == []`` means the ingestion kept the content in the stub itself
-    (picture-derived tables, for example), so the stub text is left untouched.
-    Tables larger than ``max_rows`` keep their first rows plus a ``read_raw_table``
-    hint, matching the bounded-tool-loop contract in ``answer_node``.
-    """
+    """Append the raw Markdown table to every retrieved ``table_stub``."""
     hydrated: list[dict] = []
     for chunk in chunks:
         if chunk.get("chunk_type") != "table_stub":

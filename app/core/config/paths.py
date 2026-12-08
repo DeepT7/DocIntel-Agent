@@ -1,9 +1,6 @@
 """Filesystem paths and the persisted app-state location.
 
-Every storage location in the project is declared here so a deployment can move
-all of it with one setting (``DOCINTEL_PATHS__DATA_DIR``) instead of editing
-hard-coded strings. All values are ``pathlib.Path`` and are interpreted relative
-to the process working directory, which works the same on Windows and Linux.
+All storage locations are declared here; move them via ``DOCINTEL_PATHS__DATA_DIR``.
 """
 
 from pathlib import Path
@@ -28,11 +25,7 @@ class PathsSettings(ConfigGroup):
 
     @model_validator(mode="after")
     def _derive_subdirectories(self) -> "PathsSettings":
-        """Follow a custom ``data_dir`` for docs/index unless they were set too.
-
-        Only the untouched defaults are derived, so an explicit
-        ``DOCINTEL_PATHS__DOCS_DIR`` still wins.
-        """
+        """Follow a custom ``data_dir`` for docs/index unless set explicitly."""
         if self.data_dir != Path("data"):
             if self.docs_dir == Path("data/docs"):
                 self.docs_dir = self.data_dir / "docs"

@@ -1,15 +1,4 @@
-"""External web search via Tavily + the ``web_search`` agent tool.
-
-The reasoning graph has no Google-Search grounding path anymore. When local
-retrieval is weak and the caller opted into web search, ``external_search_node``
-calls :func:`tavily_search` directly; the same search is also exposed to the LLM
-as the ``web_search`` tool so it can ask for more context mid-answer.
-
-The provider is queried over plain HTTP (``requests`` is already a dependency),
-so no extra SDK is required. Everything here degrades to a readable error string
-when the key is missing or the network fails: the graph must never crash on a
-failed search.
-"""
+"""External web search via Tavily plus the ``web_search`` agent tool."""
 
 from __future__ import annotations
 
@@ -45,11 +34,7 @@ def _truncate(text: str, limit: int) -> str:
 
 
 def tavily_search(query: str, max_results: int | None = None) -> dict:
-    """Query Tavily and return ``{"ok": bool, "results": [...], "error": str}``.
-
-    Results are ``{"title", "url", "content"}`` dicts built from Tavily's
-    pre-extracted ``content`` field (no raw HTML is requested).
-    """
+    """Query Tavily and return ``{"ok": bool, "results": [...], "error": str}``."""
     query = (query or "").strip()
     if not query:
         return {"ok": False, "results": [], "error": "Query must not be empty."}

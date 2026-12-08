@@ -1,10 +1,4 @@
-"""Qdrant collection management and the single-file write path.
-
-The full sync, the background watcher worker and the HTTP layer all use
-``index_paths`` / ``remove_paths``, so a file is indexed exactly the same way no
-matter what triggered it. Embeddings are cached by text hash in SQLite, so
-unchanged text is reused instead of being re-sent to the embedding API.
-"""
+"""Qdrant collection management and the single-file write path."""
 
 import functools
 import threading
@@ -38,9 +32,7 @@ CACHE_DB_PATH = INDEX_DIR / "metadata.sqlite3"
 # Re-exported under the original name: the canonical value lives in config.
 BATCH_SIZE = EMBED_BATCH_SIZE
 
-# One writer at a time: the watcher worker and an explicit /api/sync can overlap,
-# and the embedded Qdrant client is shared by the whole process. RLock so
-# sync_folder -> index_paths / remove_paths can nest.
+# One writer at a time, reentrant so sync_folder -> index_paths / remove_paths can nest.
 INDEX_LOCK = threading.RLock()
 
 
@@ -57,18 +49,9 @@ def _serialized(fn):
 # Collection schema
 # --------------------------------------------------------------------------- #
 def _ensure_collection(client: QdrantClient, reset: bool = False) -> bool:
-    """Ensure the collection exists with the current schema.
+    """Ensure the collection exists; return True when points must be rebuilt.
 
-    Returns True when the points were actually invalidated and must be rebuilt
-    (an explicit ``reset``, or a schema change on an EMPTY collection), so the
-    caller can force a full re-index.
-
-    A schema change (dense dim / missing sparse vector) on a NON-EMPTY
-    collection is an ambiguous, destructive situation: the collection holds
-    thousands of vectors that would be silently dropped. That must be an
-    explicit ``--reset`` decision, never an automatic side effect of a sync (a
-    running server would discover it mid-request). So it raises instead of
-    deleting, and the message says exactly how to rebuild.
+    A schema change on a non-empty collection raises instead of deleting data.
     """
     collections = [c.name for c in client.get_collections().collections]
     exists = QDRANT_COLLECTION in collections
@@ -86,8 +69,7 @@ def _ensure_collection(client: QdrantClient, reset: bool = False) -> bool:
         dense_ok = DENSE_VECTOR_NAME in dense and dense[DENSE_VECTOR_NAME].size == EMBEDDING_DIM
         sparse_ok = SPARSE_VECTOR_NAME in sparse
         if not (dense_ok and sparse_ok):
-            # A dense-dim change (new embedding model) or a missing sparse vector
-            # (upgrade to native hybrid) invalidates the stored points.
+            # Dense-dim or sparse-vector change invalidates the stored points.
             count = client.count(collection_name=QDRANT_COLLECTION).count
             if count > 0:
                 raise RuntimeError(
@@ -119,8 +101,7 @@ def _ensure_collection(client: QdrantClient, reset: bool = False) -> bool:
                 SPARSE_VECTOR_NAME: models.SparseVectorParams(modifier=models.Modifier.IDF)
             },
         )
-        # A brand-new (empty) collection means nothing is stored: the caller
-        # must re-index regardless of what the file-state cache remembers.
+        # A new empty collection means the caller must re-index.
         recreated = True
     return recreated
 
@@ -176,11 +157,7 @@ def _chunk_payload(chunk: dict) -> dict:
 
 
 def _chunk_point(chunk: dict, embeddings: dict[str, list[float]]) -> models.PointStruct:
-    """A point carrying both the dense and the BM25 sparse vector.
-
-    Qdrant's client encodes the sparse vector from the text (via fastembed); the
-    collection applies IDF when scoring.
-    """
+    """A point carrying both the dense and the BM25 sparse vector."""
     return models.PointStruct(
         id=point_id_for(chunk["chunk_id"]),
         vector={
@@ -195,13 +172,7 @@ def _chunk_point(chunk: dict, embeddings: dict[str, list[float]]) -> models.Poin
 # Embed + upsert
 # --------------------------------------------------------------------------- #
 def _embed_chunks(chunks: list[dict]) -> int:
-    """Embed chunks whose text is not cached yet, then upsert all of them.
-
-    Only the vectors this run needs are read back from SQLite (a batched
-    ``IN (...)`` on the text-hash key), so a one-file re-index no longer parses
-    the whole cache into RAM. Vectors embedded here are written immediately, so
-    a crash mid-run leaves earlier batches usable.
-    """
+    """Embed chunks whose text is not cached yet, then upsert all of them."""
     if not chunks:
         return 0
 
@@ -246,14 +217,9 @@ def remove_paths(rel_paths: Iterable[str]) -> int:
 
 @_serialized
 def index_paths(root: Path, rel_paths: Iterable[str]) -> tuple[list[dict], int]:
-    """Index specific files (delete stale points, chunk, embed, upsert).
+    """Index specific files; returns ``(chunks, embeddings_computed)``.
 
-    Returns ``(chunks, embeddings_computed)``. This is the single-file entry
-    point used by the watcher; it never scans the rest of the folder.
-
-    A file that cannot be parsed (password-protected PDF, corrupt bytes, bad
-    encoding) is skipped and reported in ``errors`` instead of aborting the
-    whole batch, so one broken document never blocks the rest of the folder.
+    Files that cannot be parsed are skipped rather than aborting the batch.
     """
     chunks, embeddings_computed, _ = index_paths_detailed(root, rel_paths)
     return chunks, embeddings_computed
@@ -296,11 +262,7 @@ def _describe_parse_error(error: Exception) -> str:
 # Embedding-cache maintenance
 # --------------------------------------------------------------------------- #
 def _live_text_hashes(client) -> set[str]:
-    """Text digests of every chunk currently in the collection.
-
-    Only ``text`` is read from each payload, and it is hashed on the fly, so the
-    full text never has to be kept in memory at once.
-    """
+    """Text digests of every chunk currently in the collection."""
     live: set[str] = set()
     offset = None
     while True:
@@ -321,12 +283,7 @@ def _live_text_hashes(client) -> set[str]:
 
 
 def prune_cache() -> dict:
-    """Drop cached vectors the current index no longer references.
-
-    The cache is keyed by text hash (not by file), so after files are deleted or
-    their text changes the old rows linger. Deleting them is one indexed
-    ``DELETE`` per batch — no file rewrite, no JSON parse.
-    """
+    """Drop cached vectors the current index no longer references."""
     cache = get_embedding_cache(CACHE_DB_PATH)
     return cache.prune(_live_text_hashes(get_client()), record_model())
 

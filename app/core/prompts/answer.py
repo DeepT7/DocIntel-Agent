@@ -1,14 +1,4 @@
-"""Answer generation prompts.
-
-Static rules go in the SYSTEM message; the user message carries only data
-(retrieved context + question). Two system variants exist, chosen by whether any
-tool is advertised this turn, so a new query reuses a byte-identical prefix.
-
-``_ANSWER_CORE`` and ``_EVIDENCE_*`` are hardcoded on purpose: they read as one
-complete policy, reviewable on its own. Both are tool-agnostic, so they stay true
-whether ``web_search``/``read_raw_table``/``inspect_image`` are advertised or
-hidden.
-"""
+"""Answer generation prompts (static rules in SYSTEM, data in the user message)."""
 
 from ._render import _block, _fill
 
@@ -46,8 +36,7 @@ Do not invent specific APIs, parameters, or behaviors that are not grounded in t
 retrieved context.
 __TOOL_POLICY__"""
 
-# Shared by both variants so a rule (citation, metadata, thin context) is edited
-# in one place and cannot drift between the tool and no-tool prompts.
+# Shared so a rule is edited in one place and cannot drift between variants.
 _EVIDENCE_SHARED = """- If the user message carries an <available_documents> list, its file names are
   metadata: you may list them, count them, and compare their names or extensions.
   They are NOT evidence of content. Never describe, summarize, or answer what a
@@ -63,8 +52,7 @@ _EVIDENCE_SHARED = """- If the user message carries an <available_documents> lis
 - When the context is thin, prefer a short honest answer over a confident guess.
 """
 
-# The only real difference between the two variants is the opening claim, so it is
-# a separate snippet prepended to the shared rules.
+# Only the opening claim differs between variants.
 _EVIDENCE_OPENING_CONTEXT_ONLY = """The retrieved context is the ONLY document evidence available. You have no other
   way to read the user's files in this turn."""
 
@@ -77,16 +65,12 @@ _EVIDENCE_CONTEXT_ONLY = f"""Local-first honesty:
 - __OPENING__
 {_EVIDENCE_SHARED}"""
 
-# Tools advertised: tool results count as evidence, and a tool can settle a doubt.
+# Tools advertised: tool results count as evidence.
 _EVIDENCE_WITH_TOOLS = f"""Local-first honesty:
 - __OPENING__
 {_EVIDENCE_SHARED}"""
 
-# The provider already renders every advertised tool's name, description and
-# parameters from ``tools[]``, so none of that is repeated here. What the schema
-# cannot express is WHEN to call: a truncated table looks complete in the prompt,
-# and inventing an id is the easy failure. No tool names appear here, so the block
-# stays true whichever tools the provider advertises this turn.
+# Explains WHEN to call tools (the schema already documents names/params).
 _TOOL_POLICY = """
 
 Tools:
@@ -130,10 +114,9 @@ __QUERY__"""
 
 
 def build_answer_system(*, with_tools: bool) -> str:
-    """System message for the answer turn: the static rules only.
+    """System message for the answer turn: static rules only.
 
-    Two variants, not one per tool combination: the block depends on whether any
-    tool is advertised, never on which ones. Both variants share
+    Two variants, chosen by whether any tool is advertised; both share
     ``_EVIDENCE_SHARED`` and differ only in their opening claim.
     """
     evidence = _EVIDENCE_WITH_TOOLS if with_tools else _EVIDENCE_CONTEXT_ONLY
@@ -152,10 +135,7 @@ def build_answer_user(
 ) -> str:
     """User message for the answer turn: data only.
 
-    ``available_documents`` is the folder manifest (file names, in folder
-    order). It is metadata, so it is rendered as its own reference block above
-    the question and never mixed into ``<context>``. An empty manifest renders
-    nothing, keeping the prompt byte-identical to the pre-manifest form.
+    ``available_documents`` is the folder manifest, rendered as its own block.
     """
     return _fill(
         _ANSWER_USER,

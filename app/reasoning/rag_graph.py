@@ -1,18 +1,4 @@
-"""LangGraph wiring: node registration, edges, and the ``run_rag`` entry point.
-
-The nodes themselves live in the ``*_nodes`` modules. This module only owns the
-graph topology and the public request wrapper.
-
-The graph is a slim agentic RAG loop::
-
-    classify -> (condense) -> retrieve -> answer
-
-``classify`` sends ``chat`` straight to ``chat_node``; every other intent goes
-through retrieval. There is no LLM grading step, no rewrite loop and no
-external-search node: ``retrieve_node`` applies a deterministic score threshold,
-and the answer LLM reaches the web only through the ``web_search`` tool inside
-``answer_node``.
-"""
+"""LangGraph wiring (nodes, edges, ``run_rag``); graph is ``classify -> (condense) -> retrieve -> answer``."""
 
 from langgraph.graph import StateGraph, START, END
 
@@ -28,8 +14,7 @@ from app.core.tracing import (
 from app.reasoning import answer_nodes, conversation_nodes, retrieval_nodes
 from app.reasoning.streaming import install_emitter, make_emitter, reset_emitter
 
-# Register builtin agent tools (including ``web_search``) so ``get_openai_tools``
-# in the answer loop can advertise them.
+# Register builtin agent tools so ``get_openai_tools`` can advertise them.
 import app.tools  # noqa: F401,E402
 
 
@@ -41,8 +26,7 @@ builder.add_node("retrieve", retrieval_nodes.retrieve_node)
 builder.add_node("answer", answer_nodes.answer_node)
 
 builder.add_edge(START, "classify")
-# chat -> no retrieval; followup -> rewrite to standalone then retrieve;
-# question -> already standalone, retrieve directly (no condense).
+# chat -> no retrieval; followup -> condense then retrieve; question -> retrieve directly.
 builder.add_conditional_edges(
     "classify",
     lambda state: state.get("intent", "question"),
@@ -69,12 +53,7 @@ def run_rag(
     queries: list[str] | None = None,
     emit=None,
 ) -> RAGState:
-    """Run the graph once.
-
-    ``emit`` (optional) receives ``(event, data)`` dicts for public progress
-    events; nodes publish status lines through ``app.reasoning.streaming``.
-    Without an emitter the turn behaves exactly as before.
-    """
+    """Run the graph once; ``emit`` (optional) receives ``(event, data)`` progress events."""
     query = clean_text(query)
     history = chat_history or []
     token = install_emitter(make_emitter(emit)) if emit is not None else None
@@ -106,8 +85,7 @@ def run_rag(
     return result
 
 
-# Backward-compatible re-exports: callers and older scripts import the nodes
-# from this module. New code should import them from their ``*_nodes`` module.
+# Backward-compatible node re-exports; new code should import from the ``*_nodes`` modules.
 classify_node = conversation_nodes.classify_node
 chat_node = conversation_nodes.chat_node
 condense_node = conversation_nodes.condense_node

@@ -1,22 +1,8 @@
 """Central configuration package.
 
-The typed, nested settings tree is the single source of truth. New code should
-use it directly::
-
-    from app.core.config import settings
-    settings.retrieval.default_top_k
-
-Every value can be overridden without editing code, via the ``DOCINTEL_``
-environment (or ``.env``), using a double underscore for nesting::
-
-    DOCINTEL_RETRIEVAL__DEFAULT_TOP_K=10
-    DOCINTEL_GENERATION__MAX_RETRIES=5
-
-The flat ``UPPER_CASE`` names at the bottom of this file are a
-backward-compatibility facade for the existing imports across the codebase
-(``from app.core.config import DEFAULT_TOP_K``). They merely mirror ``settings``
-— they are not a second source of truth, and new code should prefer
-``settings.<group>.<field>``.
+The typed settings tree is the source of truth (``settings.<group>.<field>``),
+overridable via the ``DOCINTEL_`` env with ``__`` nesting. The flat ``UPPER_CASE``
+names below are a backward-compatibility facade mirroring ``settings``.
 """
 
 from .settings import Settings

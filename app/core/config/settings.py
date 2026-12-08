@@ -1,15 +1,4 @@
-"""The composed, typed settings tree.
-
-Read the ``DOCINTEL_`` environment (and ``.env``) with a double-underscore
-separator for nested fields::
-
-    DOCINTEL_RETRIEVAL__DEFAULT_TOP_K=10
-    DOCINTEL_GENERATION__MAX_RETRIES=5
-    DOCINTEL_EMBEDDINGS__RETRYABLE_STATUS_CODES=429,500,503
-
-Access it as ``settings.<group>.<field>`` (e.g.
-``settings.retrieval.default_top_k``).
-"""
+"""The composed, typed settings tree, read from the ``DOCINTEL_`` environment."""
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict

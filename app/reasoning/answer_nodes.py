@@ -50,11 +50,7 @@ def _expand_to_sections(
     per_section: int = SECTION_EXPAND_PER_SECTION,
     max_chunks: int = SECTION_EXPAND_MAX_CHUNKS,
 ) -> list[dict]:
-    """Small-to-big: widen each retrieved chunk to its whole section.
-
-    A clipped section carries a ``_truncation_note`` on its last chunk so the
-    model knows it is incomplete.
-    """
+    """Widen each retrieved chunk to its section; a clipped section gets a truncation note."""
     expanded: list[dict] = []
     seen: set[str] = set()
     for chunk in chunks:
@@ -79,8 +75,7 @@ def _expand_to_sections(
             limit=per_section + 2,
             include_descendants=False,
         )
-        # ``siblings`` includes the retrieved chunk itself; count only the new
-        # ones so the completeness check compares like with like.
+        # Count only newly seen siblings so the completeness check compares like with like.
         fresh = [s for s in siblings if s.get("chunk_id") not in seen]
         added = 0
         for sibling in fresh:
@@ -107,12 +102,7 @@ def _expand_to_sections(
 
 
 def _external_sources(results: list[dict]) -> list[dict]:
-    """Tavily results -> ExternalSource dicts (dedup by URL).
-
-    ``external`` marks the entry so ``format_context`` can render a web result
-    with its URL, and so the answer/UI can tell a web citation from a document
-    chunk that happens to share a ``[Source N]`` number.
-    """
+    """Tavily results -> ExternalSource dicts (dedup by URL; ``external`` marks web entries)."""
     sources, seen = [], []
     for item in results:
         url = item.get("url") or ""
@@ -174,13 +164,7 @@ def _web_refs_from_tool_output(output: str) -> list[dict]:
 
 
 def _proactive_web_fallback(query: str) -> tuple[list[dict], list[dict]]:
-    """Search the web when retrieval returned nothing and web search is on.
-
-    The LLM cannot be expected to call ``web_search`` on an empty context, so
-    the answer node seeds the web results itself. Returns ``(sources, refs)``:
-    context source dicts and the compact UI refs. Failures degrade to empty
-    lists: the turn still answers honestly from the empty context.
-    """
+    """Web search when retrieval returned nothing; returns ``(sources, refs)``, empty on failure."""
     outcome = tavily_search(query)
     if not outcome.get("ok"):
         return [], []
@@ -189,13 +173,7 @@ def _proactive_web_fallback(query: str) -> tuple[list[dict], list[dict]]:
 
 
 def _sources_for_answer(state: RAGState) -> list[dict]:
-    """Retrieved chunks -> section-expanded -> table/image-hydrated.
-
-    Only images retrieval actually returned (source A) reach the context: their
-    stubs already carry a real ``asset_id`` and caption. Images that were not
-    retrieved are not listed here; the answer model can call ``list_images`` to
-    discover them on demand (no per-turn prompt cost), then ``inspect_image``.
-    """
+    """Retrieved chunks -> section-expanded -> table/image-hydrated."""
     chunks = state.get("retrieved_chunks", [])
     sources = _expand_to_sections(chunks, state.get("scope"))
     sources = hydrate_table_stubs(sources)
@@ -242,11 +220,7 @@ def _tool_call_args(raw_args: str) -> dict:
 
 
 def _describe_tool_call(name: str, raw_args: str) -> str:
-    """One user-facing Vietnamese progress line for a tool the model called.
-
-    Prose only: it names the object being read (a table caption, a document, a
-    section) so the wait feels explained, without leaking chunk ids or paths.
-    """
+    """One user-facing progress line for a tool call (no chunk ids or paths)."""
     args = _tool_call_args(raw_args)
     if name == "read_raw_table":
         table = str(args.get("asset_id") or "").strip()
@@ -265,6 +239,9 @@ def _describe_tool_call(name: str, raw_args: str) -> str:
         )
     if name == "list_sections":
         return "Listing document sections…"
+    if name == "read_page":
+        page = args.get("page_start")
+        return f"Reading page {page}…" if page else "Reading page content…"
     if name == "web_search":
         text = str(args.get("query") or "").strip()
         return (
@@ -276,13 +253,7 @@ def _describe_tool_call(name: str, raw_args: str) -> str:
 
 
 def _available_documents(state: RAGState) -> list[str]:
-    """File names in the folder, for the ``<available_documents>`` block.
-
-    Metadata only: it lets the model answer "how many files" / "list the files"
-    and name a document it wants more of, without implying their content was
-    read. Read from the filesystem (the same source the no-context branch uses),
-    so it never depends on cards having been built.
-    """
+    """File names in the folder for the ``<available_documents>`` block (read from disk)."""
     scope = state.get("scope")
     if not scope:
         return []
@@ -295,16 +266,7 @@ def _available_documents(state: RAGState) -> list[str]:
 
 @observe("answer_node", capture_output=False)
 def answer_node(state: RAGState) -> dict:
-    """Answer from hydrated sources, with a bounded tool-calling loop.
-
-    Auto-hydration runs first (``_sources_for_answer``): small tables are inlined
-    so the model can answer in one pass with zero tool calls. Only when the
-    context still lacks cells — a table over ``TABLE_MAX_ROWS`` or a table that
-    was not retrieved — does the LLM call ``read_raw_table``. At most
-    ``TOOL_LOOP_MAX_ROUNDS`` rounds run; results are appended to the context and
-    the model is asked again. Providers that reject tool use, or that return
-    malformed arguments, fall back to plain text generation.
-    """
+    """Answer from hydrated sources with a bounded tool loop; tables are inlined first, plain generation on provider tool failure."""
     query = state.get("standalone_query") or state["query"]
     emit_status("Preparing context from the documents…")
     sources = _sources_for_answer(state)
@@ -327,9 +289,7 @@ def answer_node(state: RAGState) -> dict:
         tools = _answer_tools(state)
         if tools:
             ctx = _tool_context(state)
-            # Static rules in ``system`` (stable prefix across turns), data in
-            # ``user``. Tool-loop appends only to the tail, so the prefix stays
-            # byte-identical for the provider's prefix cache.
+            # Static rules in ``system``, data in ``user``; keep the prefix stable for caching.
             messages: list[dict] = [
                 {"role": "system", "content": build_answer_system(with_tools=True)},
                 {"role": "user", "content": build_answer_user(query, context, available_documents)},
@@ -347,9 +307,7 @@ def answer_node(state: RAGState) -> dict:
                 if not calls:
                     content = str(result.get("content") or "").strip()
                     if _text_tool_call(content):
-                        # A provider without native tool support rendered the
-                        # call as text. Not an answer: stop the loop and answer
-                        # through the plain-generation path instead.
+                        # Provider rendered the call as text: answer through plain generation instead.
                         stats.text_tool_calls += 1
                         fallback = "text tool call in content"
                         print(f"answer_node: tool loop fallback ({fallback})")
@@ -372,8 +330,7 @@ def answer_node(state: RAGState) -> dict:
                     output = execute_tool(name, raw_args, ctx)
                     tool_calls_used += 1
                     if name == "web_search":
-                        # Surface web citations to the UI even though the LLM
-                        # only sees the Markdown tool message.
+                        # Surface web citations to the UI (the LLM only sees the tool message).
                         web_refs = _web_refs_from_tool_output(output)
                         external_sources = _merge_external_refs(
                             external_sources, web_refs
@@ -387,11 +344,7 @@ def answer_node(state: RAGState) -> dict:
                         }
                     )
             if fallback:
-                # The provider rejected the message chain (for example a
-                # request body too large after many tool results, or a tool
-                # call without its ``reasoning_details``). The role-based chain
-                # cannot be resumed, so keep the tool evidence as plain text in
-                # the legacy context and let the plain-generation path answer.
+                # Provider rejected the message chain: keep tool results as plain text.
                 messages = None
             if not answer and not fallback:
                 # Rounds exhausted with pending tool calls: force a final answer.
@@ -409,10 +362,7 @@ def answer_node(state: RAGState) -> dict:
                     fallback = str(final.get("error") or "tool use unavailable")
 
     if not answer:
-        # Zero-tool path: no tools advertised, disabled, or the provider failed.
-        # It carries the same manifest and any tool results already appended to
-        # ``context`` as ``[Tool result: ...]`` blocks, so the model can still
-        # answer from what the tools returned.
+        # Zero-tool path: no tools advertised, disabled, or provider failed.
         emit_status("Drafting the answer from the context…")
         base = format_context(sources)
         fallback_context = (

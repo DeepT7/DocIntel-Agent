@@ -21,8 +21,7 @@ class RetrievalSettings(ConfigGroup):
 
     # ``search_text`` tool: max literal-match chunks returned per call.
     keyword_search_limit: int = 8
-    # How many chunks to scan per returned hit before declaring truncation
-    # (scroll is O(scope) in Python; keep the budget bounded).
+    # Chunks scanned per returned hit before declaring truncation (bounded budget).
     keyword_scan_factor: int = 50
 
     # Citation-density heuristic for detecting bibliography-like sections.

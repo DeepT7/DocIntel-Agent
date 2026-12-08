@@ -1,18 +1,4 @@
-"""Embedding cache backed by SQLite (deterministic vectors, keyed by text hash).
-
-Embeddings are a pure function of ``(model, text)``, so they are cacheable, but
-the previous store was an append-only JSONL file that had to be parsed whole into
-RAM on every index run (hundreds of MB of Python floats for a few thousand
-chunks). This module keeps the same semantics on a B-tree:
-
-* the key is ``sha256(text)`` — the text is not stored and never compared again;
-* vectors are float32 BLOBs, so a row is ~6 KB instead of ~90 KB of JSON;
-* lookups are batched ``IN (...)`` queries, so only the vectors the current
-  index run needs are ever loaded.
-
-Writes are idempotent (``INSERT OR REPLACE``), so re-embedding the same text is
-harmless and a crash mid-run leaves earlier rows valid.
-"""
+"""SQLite embedding cache (keyed by sha256 text, float32 vectors, batched lookups)."""
 
 from __future__ import annotations
 
@@ -25,13 +11,10 @@ from pathlib import Path
 
 _PACK = "f"  # float32: what every embedding provider returns
 
-# SQLite rejects statements with more placeholders than its variable limit
-# (default 999, newer builds 32766). Chunk both the lookup and the insert.
+# SQLite caps placeholders per statement, so chunk lookups and inserts.
 _PARAM_BATCH = 500
 
-# The table lives in the same database file as the file state, but this module
-# creates it itself: the cache is usable before any sync has run, and the
-# migration script can import into a fresh file.
+# This module creates its own table so the cache works before any sync has run.
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS embedding_cache (
     text_hash  TEXT    NOT NULL,
@@ -144,12 +127,7 @@ class EmbeddingCache:
         return len(rows)
 
     def prune(self, live: set[str], model: str | None = None) -> dict:
-        """Delete rows whose ``text_hash`` is not in ``live``.
-
-        ``live`` is the set of hashes the current index still references. Rows
-        are removed in batches so one huge ``DELETE`` cannot hold a long write
-        lock on a shared database file.
-        """
+        """Delete rows whose ``text_hash`` is not in ``live`` (in batches to limit lock time)."""
         before = self.count(model)
         dead = list(self.live_hashes(model) - set(live))
         if not dead:

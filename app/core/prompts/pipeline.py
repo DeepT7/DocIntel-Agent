@@ -4,7 +4,6 @@ from ._render import _fill
 
 # --------------------------------------------------------------------------- #
 # Follow-up condensation (multi-turn)
-# --------------------------------------------------------------------------- #
 CONDENSE_PROMPT = """Given the conversation so far and a follow-up question, rewrite the \
 follow-up into a single, self-contained question that can be used to search a \
 documentation index.
@@ -28,7 +27,6 @@ def build_condense_prompt(question: str, history_text: str) -> str:
 
 # --------------------------------------------------------------------------- #
 # Answer-level evaluation (LLM-as-judge)
-# --------------------------------------------------------------------------- #
 JUDGE_PROMPT = """You are a strict evaluator of a retrieval-augmented QA system.
 Score the ANSWER on three criteria, each an integer from 1 to 5.
 
@@ -61,10 +59,7 @@ def build_judge_prompt(question: str, context: str, answer: str) -> str:
 
 # --------------------------------------------------------------------------- #
 # Insights: per-source summary artifacts (map-reduce)
-# --------------------------------------------------------------------------- #
-# An "insight" is a cached, reusable summary of one document. It is produced in
-# one pass for short documents and map-reduce for long ones, then stored and
-# cited like any other source. Inspired by Open Notebook's Insight concept.
+# An "insight" is a cached summary of one document (one pass or map-reduce).
 INSIGHT_SINGLE_PROMPT = """Summarize the following document in the document's own
 language. Preserve numbers, proper nouns and technical terms. Use Markdown so the
 summary stays readable and structured.
@@ -106,17 +101,8 @@ def build_insight_reduce_prompt(title: str, partials: list[str]) -> str:
 
 # --------------------------------------------------------------------------- #
 # Document Registry: a per-file "card" (title, summary, keywords/entities)
-# --------------------------------------------------------------------------- #
-# Built once after indexing. Lets a file be found by *what it talks about* even
-# when no chunk names it (e.g. "the Docker setup guide" for a file that only says
-# "Open port 8502"). Also feeds document routing and gives the answer model a
-# cheap overview without reading every chunk.
-#
-# The caller truncates __TEXT__ (``CARD_SINGLE_PASS_CHARS``, see
-# ``capabilities/registry.py``): a card is a lookup key, not an index, so a long
-# document costs only its opening text here. Whole-document depth belongs to the
-# insight prompts above, which budget against the model's context window and fall
-# back to map-reduce.
+# Built once after indexing; lets a file be found by content. Caller truncates
+# __TEXT__ (``CARD_SINGLE_PASS_CHARS``): a card is a lookup key, not an index.
 DOCUMENT_CARD_PROMPT = """Create a compact "document card" for one file so it can be found later by what it talks about, even when a chunk never names the file.
 
 File name: __FILE_NAME__

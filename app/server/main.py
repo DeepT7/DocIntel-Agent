@@ -1,11 +1,5 @@
-"""HTTP surface for the whole system (API-first).
+"""HTTP surface for the whole system (API-first)."""
 
-Every capability is reachable over HTTP, and the UI is
-only a client. This lets the Main window be an ordinary browser page while the
-same API can later serve a TypeScript frontend.
-
-Run:  uvicorn app.server.main:app --reload --port 8756
-"""
 
 import sys
 from pathlib import Path
@@ -85,8 +79,7 @@ async def lifespan(_app: FastAPI):
             manager.start(scope)
         except Exception as error:  # a bad saved folder must not block the API
             print(f"warning: could not start file watcher: {error}")
-        # Catch up on edits made while the server was down. The watcher starts
-        # first so edits made during the scan are not lost.
+        # Catch up on edits made while the server was down (watcher started first).
         jobs.submit(f"sync:{scope}", _sync_scope, scope)
     try:
         yield
@@ -106,9 +99,7 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
-# --------------------------------------------------------------------------- #
 # Request models
-# --------------------------------------------------------------------------- #
 class ScopeRequest(BaseModel):
     path: str
     conversation_id: Optional[str] = None
@@ -167,13 +158,10 @@ def _resolve_scope(scope: Optional[str]) -> str | None:
     return scope or app_state.get_scope()
 
 
-# Document scoping (which files a message is about) now lives in
-# app.capabilities.router: one LLM turn-router replaces the old title matcher.
+# Document scoping lives in app.capabilities.router.
 
 
-# --------------------------------------------------------------------------- #
 # Endpoints
-# --------------------------------------------------------------------------- #
 @app.get("/api/health")
 def health() -> dict:
     return {"ok": True}
@@ -349,11 +337,7 @@ def outline(scope: Optional[str] = None, path: str = "") -> dict:
 def section(
     scope: Optional[str] = None, path: str = "", section_id: str = ""
 ) -> list[dict]:
-    """Read one or more whole sections by canonical id (comma-separated).
-
-    A parent id (``s4``) includes its subtree; a child id (``s4.1``) includes
-    that branch, including its table chunks.
-    """
+    """Read whole sections by canonical id (comma-separated; parents include subtrees)."""
     scope = _resolve_scope(scope)
     section_ids = [item.strip() for item in section_id.split(",") if item.strip()]
     if not scope or not path or not section_ids:
@@ -363,16 +347,10 @@ def section(
     return cap_section(scope, path, section_ids)
 
 
-# --------------------------------------------------------------------------- #
 # Q&A over the folder (LangGraph RAG, scoped, multi-turn)
-# --------------------------------------------------------------------------- #
 @dataclass
 class TurnPlan:
-    """Everything one /api/ask turn needs, decided in exactly one place.
-
-    All precedence rules live in ``decide_turn``; ``ask`` only executes the
-    plan, so scope handling can never drift between two guardrails.
-    """
+    """Everything one /api/ask turn needs, decided in ``decide_turn``."""
 
     history: list[dict]        # messages used for this turn
     no_context: bool           # No-Context / Notes Only mode
@@ -388,18 +366,7 @@ class TurnPlan:
 
 
 def decide_turn(request: AskRequest, scope: str, conv_id: str) -> TurnPlan:
-    """Decide the whole turn — history, intent, scope, queries — in ONE function.
-
-    Document scope for this turn. One LLM turn-router (Level 3) decides both
-    the intent and which files the message is about, by content (Document
-    Cards), not by matching file names. Precedence (highest first):
-
-        explicit path(s) in the request -> exactly those
-        sidebar source selection (L1)   -> the checked files
-        router target_doc_ids           -> those documents
-        inherit previous turn           -> last_used (guardrail)
-        otherwise                       -> None: search the whole folder
-    """
+    """Decide the whole turn (history, intent, scope, queries) in one function."""
     history = request.history
     if history is None and request.use_session:
         history = app_state.get_session(conv_id)
@@ -486,7 +453,7 @@ def _resolve_target(
     routed_docs: list[str],
     last_used: list[str],
 ) -> tuple[list[str] | None, str]:
-    """Final document scope + normalized mode — the single precedence ladder."""
+    """Final document scope plus normalized mode."""
     if requested:
         return requested, "EXPLICIT_DOCS"
     if selected is not None:
@@ -509,11 +476,7 @@ def _align_queries(
     routed_docs: list[str],
     routed_queries: list[str],
 ) -> list[str]:
-    """Keep the router's per-side queries aligned with the final document order.
-
-    The router sees target_doc_ids in its own order; an explicit request or the
-    sidebar selection may present the same documents in a different order.
-    """
+    """Keep the router's per-document queries aligned with the final docs."""
     if (
         target
         and routed_docs
@@ -567,20 +530,7 @@ def ask(request: AskRequest) -> dict:
 
 @app.post("/api/ask/stream")
 def ask_stream(request: AskRequest) -> StreamingResponse:
-    """Same turn as ``/api/ask``, pushed as Server-Sent Events.
-
-    Event contract (each ``data`` is JSON):
-
-        ``status``  {"message": "...", "type": "status"}  progress while tools run
-        ``done``    the full ``/api/ask`` response body
-        ``error``   {"message": "..."}  a failed turn; ``done`` still follows
-
-    Status lines reach the browser *during* retrieval and the tool loop
-    ("Reading table ...", "Summarizing insight for document ..."), so the wait is
-    explained before the answer arrives in ``done``. The browser gets a live
-    progress line rather than a frozen spinner; the answer itself still arrives
-    whole (tool loops cannot stream tokens without weakening the loop).
-    """
+    """Same turn as ``/api/ask``, streamed as Server-Sent Events."""
     scope = _resolve_scope(request.scope)
     if not scope:
         raise HTTPException(status_code=400, detail="no scope selected")
@@ -639,11 +589,7 @@ def ask_stream(request: AskRequest) -> StreamingResponse:
 def _finish_turn(
     request: AskRequest, plan: TurnPlan, result: dict, conv_id: str
 ) -> dict:
-    """Post-answer bookkeeping shared by ``/api/ask`` and ``/api/ask/stream``.
-
-    Remembering the scope, learning the focus and saving the turn happen in one
-    place, so the streaming endpoint cannot drift from the plain one.
-    """
+    """Post-answer bookkeeping shared by ``/api/ask`` and ``/api/ask/stream``."""
     # Remember the exact scope used this turn; the next follow-up inherits it.
     app_state.set_last_used_docs(plan.target or [], conv_id)
 
@@ -698,9 +644,7 @@ def conversations() -> list[dict]:
     return app_state.list_conversations()
 
 
-# --------------------------------------------------------------------------- #
 # Working set: the documents (papers) the conversation is about
-# --------------------------------------------------------------------------- #
 @app.get("/api/working-set")
 def get_working_set(conversation_id: str = app_state.DEFAULT_CONVERSATION) -> dict:
     return {
@@ -722,9 +666,7 @@ def set_working_set(request: WorkingSetRequest) -> dict:
     return {"conversation_id": conv_id, "active_docs": active, "primary_docs": primary}
 
 
-# --------------------------------------------------------------------------- #
 # Source selection: the documents the user unchecked in the sidebar list
-# --------------------------------------------------------------------------- #
 @app.get("/api/selection")
 def get_selection() -> dict:
     return {"excluded_docs": app_state.get_excluded_docs()}
@@ -735,9 +677,7 @@ def set_selection(request: SelectionRequest) -> dict:
     return {"excluded_docs": app_state.set_excluded_docs(request.paths)}
 
 
-# --------------------------------------------------------------------------- #
 # Document Registry: a content-based "card" per file (Level 2)
-# --------------------------------------------------------------------------- #
 @app.get("/api/registry")
 def registry(scope: Optional[str] = None) -> list[dict]:
     scope = _resolve_scope(scope)

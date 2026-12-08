@@ -1,25 +1,4 @@
-"""Capability: the Document Registry — a reusable "card" per file (Level 2).
-
-Chunks are small and often never name their own document ("Open port 8502"), so a
-question like "what does the Docker setup guide say about the port?" cannot be
-matched from chunk text alone. The registry keeps one card per file — real title,
-summary, keywords/entities and a compact indented outline — built once after
-indexing and cached by content hash.
-
-The outline is stored twice:
-
-* ``outline_tree``: the canonical nested section tree, read by the resolver.
-  Each node has a materialized-path id (``s4``, ``s4.1``; structural fallbacks
-  are ``x1``/``s4.x1``), its clean title, its depth and its children. Chat reads
-  this from the RAM-cached card, so it does **not** scroll Qdrant on every turn.
-* ``sections``: the same tree rendered as compact text for the UI and the card
-  prompt.
-
-Both are refreshed during ``/api/sync`` from the chunks just written (or from
-Qdrant once when a card is missing). An LLM card (title/summary/keywords) is
-enriched separately by ``build_card``; ``summary_stale`` marks a summary whose
-file content changed since it was written.
-"""
+"""Capability: the Document Registry -- one reusable "card" per file."""
 
 import hashlib
 import json
@@ -49,8 +28,7 @@ REGISTRY_DIR = INDEX_DIR / "registry"
 # Only this much text feeds the card prompt (cards summarize, they don't index).
 SINGLE_PASS_CHARS = CARD_SINGLE_PASS_CHARS
 
-# RAM cache keyed by the registry file's mtime. Chat reads a card on every turn,
-# so re-reading and re-parsing the JSON each time is wasted work.
+# RAM cache keyed by the registry file's mtime.
 _CACHE: dict[str, tuple[int, dict]] = {}
 
 
@@ -80,7 +58,7 @@ def _load(root: str) -> dict:
 def _save(root: str, data: dict) -> None:
     path = _registry_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Atomic replace: a crash mid-write must not leave a truncated card file.
+    # Atomic replace: a crash mid-write must not truncate the file.
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     tmp.replace(path)
@@ -158,9 +136,7 @@ def _structural_fields(
     record.setdefault("title", Path(rel_path).stem)
     record.setdefault("summary", "")
     record.setdefault("keywords", [])
-    # ``file_hash`` belongs to the LLM card; the outline has its own hash. A
-    # content edit therefore refreshes the tree immediately while the summary is
-    # marked stale until ``build_card`` runs.
+    # ``file_hash`` belongs to the LLM card; the outline has its own hash.
     record["summary_stale"] = record.get("file_hash") != current_hash
     return record
 
@@ -176,8 +152,7 @@ def build_card(scope: str, rel_path: str, force: bool = False) -> dict:
     registry = _load(root)
     cached = registry.get(rel_path)
     if cached and cached.get("file_hash") == current_hash and not force:
-        # The LLM fields are fresh. Make sure the deterministic outline exists
-        # and matches the current corpus schema.
+        # LLM fields are fresh; make sure the outline exists and is current.
         if (
             not cached.get("outline_tree")
             or cached.get("outline_hash") != current_hash
@@ -223,9 +198,7 @@ def build_card(scope: str, rel_path: str, force: bool = False) -> dict:
 def ensure_outline(scope: str, rel_path: str) -> dict:
     """Return a card with a current outline tree, rebuilding it once if needed.
 
-    The fast path never hashes the source file and never touches Qdrant: it is a
-    RAM read. The slow path is a one-time migration for cards created before the
-    canonical tree existed.
+    Fast path is a RAM read; slow path is a one-time migration.
     """
     root = normalize_root(scope)
     registry = _load(root)
@@ -257,9 +230,7 @@ def sync_outlines(
 ) -> dict:
     """Refresh every card's canonical tree after an index sync.
 
-    Changed files reuse the chunks already built by the indexer. Unchanged files
-    with a valid outline are skipped. A missing/stale outline is read from Qdrant
-    exactly once, so a normal sync does not scroll the collection per file.
+    Reuses freshly built chunks; reads Qdrant at most once per stale card.
     """
     root = normalize_root(root)
     registry = _load(root)

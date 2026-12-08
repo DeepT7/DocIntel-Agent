@@ -1,13 +1,4 @@
-"""LLM provider access: plain and tool-calling generation.
-
-Generation always goes through OpenRouter and normalizes to the same small API
-so the rest of the reasoning package does not care where an answer came from:
-
-* ``_generate``            — plain text round.
-* ``_generate_with_tools`` — one round that may emit OpenAI-style tool calls.
-
-Model cooldown/backoff lives here too; it is provider policy, not graph policy.
-"""
+"""LLM provider access (OpenRouter): plain and tool-calling generation plus cooldown/backoff."""
 
 import json
 import os
@@ -33,18 +24,15 @@ from app.core.config import (
 from app.core.config import settings
 
 
-# Models that recently failed are skipped for a while, so every call does not
-# waste time re-trying a model that is rate-limited or down.
+# Recently failed models are skipped briefly to avoid retrying a down/rate-limited model.
 _MODEL_COOLDOWN: dict[str, float] = {}
 COOLDOWN_SECONDS = MODEL_COOLDOWN_SECONDS
 
 
-# Rough characters per token for mixed prose. Deliberately pessimistic: an
-# over-estimate only splits the prompt a little earlier than needed.
+# Rough, deliberately pessimistic characters per token for mixed prose.
 CHARS_PER_TOKEN = 3
 
-# Headroom kept for the prompt wrapper (instructions, field labels) and for
-# JSON/markdown noise in the input text.
+# Headroom for the prompt wrapper and JSON/markdown noise in the input.
 CONTEXT_RESERVE_TOKENS = 1024
 
 
@@ -54,11 +42,7 @@ def context_window(model: str) -> int:
 
 
 def min_context_window(models: list[str] | None = None) -> int:
-    """Smallest window across a fallback chain.
-
-    Any model in the chain can end up serving the request, so a prompt sized from
-    the first (or biggest) model would overflow when the call falls back.
-    """
+    """Smallest window across a fallback chain (any model may serve the request)."""
     chain = list(models or OPENROUTER_GENERATION_MODELS)
     if not chain:
         return int(DEFAULT_CONTEXT_WINDOW)
@@ -71,11 +55,7 @@ def prompt_char_budget(
     *,
     reserve_tokens: int = CONTEXT_RESERVE_TOKENS,
 ) -> int:
-    """How many input characters fit alongside ``max_tokens`` of output.
-
-    Computed from the smallest context window in the chain, so callers can size a
-    single-pass prompt instead of hardcoding a character limit.
-    """
+    """Input character budget given ``max_tokens`` output, sized from the smallest window."""
     usable = min_context_window(models) - int(max_tokens) - int(reserve_tokens)
     return max(0, usable) * CHARS_PER_TOKEN
 
@@ -149,8 +129,7 @@ def _generate_openrouter(
                 print(f"generate: used model {used}{suffix}")
                 return content
 
-            # Empty content: usually a flaky provider, or reasoning tokens ate the
-            # budget. Retry the same model before giving up on it.
+            # Empty content: usually a flaky provider or reasoning ate the budget; retry.
             last_error = f"{model}: empty content"
             print(
                 f"generate: {model} empty "
@@ -172,12 +151,7 @@ def _generate(
     system: str | None = None,
     thinking: bool = False,
 ) -> str:
-    """Send a raw prompt to OpenRouter.
-
-    ``system`` is sent as a real system message; ``thinking`` turns on model
-    reasoning for this call (answer generation only — the fast router
-    helpers keep it off).
-    """
+    """Send a raw prompt to OpenRouter (``thinking`` enables model reasoning)."""
     return _generate_openrouter(
         prompt,
         models=models,
@@ -187,9 +161,7 @@ def _generate(
     )
 
 
-# Status codes meaning "this provider/model cannot use tools at all". On these we
-# return ok=False and let the caller fall back to plain generation instead of
-# retrying the same request.
+# Status codes meaning "this provider/model cannot use tools"; caller falls back to plain generation.
 _TOOL_UNSUPPORTED_STATUS = {400, 404, 405, 422, 501}
 
 
@@ -207,14 +179,7 @@ class ToolLoopStats:
 
 
 def _text_tool_call(content: str) -> bool:
-    """True when a round put a tool call in ``content`` instead of ``tool_calls``.
-
-    Some OpenRouter endpoints do not advertise ``tools``; when the router
-    falls back to one of them the model renders the call with its prompt
-    template (``<tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value>``,
-    Hermes/Athene style, or an fenced ``{"tool": ...}`` object). That is not an
-    answer, so the loop must not accept it as final text.
-    """
+    """True when a round put a tool call in ``content`` instead of ``tool_calls`` (not a final answer)."""
     text = (content or "").strip()
     if not text:
         return False
@@ -245,13 +210,7 @@ def _generate_with_tools_openrouter(
     thinking: bool = False,
     tool_choice: str | None = None,
 ) -> dict:
-    """One provider round with OpenAI-style tools; returns a structured result.
-
-    Result shape: ``{"ok": bool, "content": str, "tool_calls": [call, ...]}``.
-    ``ok=False`` means the request failed in a way the caller must handle
-    (tool use unsupported, malformed arguments from a provider, all retries
-    exhausted). Retryable statuses keep the existing backoff/cooldown policy.
-    """
+    """One provider round with tools; returns ``{"ok", "content", "tool_calls", "error"?}``."""
     api_key = os.getenv("OPENROUTER_API_KEY")
     if not api_key:
         return {
@@ -269,9 +228,8 @@ def _generate_with_tools_openrouter(
     payload: dict = {
         "messages": messages,
         "max_tokens": max_tokens,
-        # Pin to endpoints that honour ``tools``: ``allow_fallbacks`` alone can
-        # silently route to a provider without function calling, which then
-        # renders tool calls as ``<tool_call>`` text in ``content``.
+        # Pin to endpoints that honour ``tools`` so a fallback provider does not
+        # render tool calls as ``<tool_call>`` text.
         "provider": {"allow_fallbacks": True, "require_parameters": True},
         "reasoning": {"enabled": bool(thinking)},
         "tools": tools,
@@ -322,7 +280,7 @@ def _generate_with_tools_openrouter(
             content = (message.get("content") or "").strip()
             tool_calls = _tool_calls_from_choice(choice)
             if not content and not tool_calls:
-                # Empty round: usually a flaky provider. Retry the same model.
+                # Empty round: usually a flaky provider; retry the same model.
                 last_error = f"{model}: empty content"
                 if attempt < max_retries - 1:
                     time.sleep(GENERATION_EMPTY_RETRY_DELAY)
@@ -353,11 +311,7 @@ def _generate_with_tools(
     thinking: bool = False,
     tool_choice: str | None = None,
 ) -> dict:
-    """Run one OpenRouter round that may emit OpenAI-style ``tool_calls``.
-
-    Always returns ``{"ok", "content", "tool_calls", "error"?}``. Callers fall
-    back to plain generation when ``ok`` is False.
-    """
+    """Run one OpenRouter round that may emit ``tool_calls``; callers fall back on ``ok=False``."""
     if not tools:
         return {
             "ok": False,
@@ -416,10 +370,7 @@ def _describe_image(
     models: list[str] | None = None,
     max_tokens: int | None = None,
 ) -> str:
-    """Read one image with a vision model; same cooldown/backoff as generation.
-
-    Raises ``RuntimeError`` when every model fails.
-    """
+    """Read one image with a vision model; raises ``RuntimeError`` if all models fail."""
     api_key = os.getenv("OPENROUTER_API_KEY")
     if not api_key:
         raise RuntimeError("Set OPENROUTER_API_KEY to use the OpenRouter provider.")

@@ -1,20 +1,11 @@
-"""Deterministic section matching (no model call).
-
-Maps a short reference to one outline id. First unique hit wins: exact id,
-then exact number (only if it exists in this outline), then exact title.
-Ambiguity returns candidates instead of guessing.
-"""
+"""Deterministic section matching (no model call): reference -> section id."""
 
 from __future__ import annotations
 
 import re
 import unicodedata
 
-# Section numbers as they appear in a heading: "4", "4.1", "A.1", "B.2.3". The
-# optional letter prefix is what keeps "A.1" from collapsing to "1".
-# A leading capital letter is only a section prefix when it is a single letter
-# immediately followed by the number and sits at a word boundary ("A.1", "B.2.3").
-# Lowercase words ("s4.1" ids, "GPT-4") never produce a number this way.
+# Section numbers ("4", "4.1", "A.1", "B.2.3"); a single capital letter prefix keeps "A.1" from collapsing to "1".
 _NUMBER_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:([A-Z])\.(\d+(?:\.\d+)*)|(\d+(?:\.\d+)*))(?![A-Za-z0-9])"
 )
@@ -90,13 +81,7 @@ def _missing(input_text: str) -> dict:
 
 
 def match_section(reference: str, sections: list[dict]) -> dict:
-    """Map one short reference onto a canonical section.
-
-    Returns ``{"ok": True, "section": {...}, "match": "<rule>"}`` on a unique hit,
-    or an error dict (``ambiguous`` / ``not_found`` / ``empty``) the model can act
-    on. ``sections`` is the flattened outline (``id``, ``title``, ``number``,
-    ``level``, ``breadcrumb``) from ``flatten_sections``.
-    """
+    """Map one short reference onto a canonical section (id, number, or title)."""
     text = (reference or "").strip()
     if not text:
         return {"ok": False, "error": "empty", "message": "section is required."}

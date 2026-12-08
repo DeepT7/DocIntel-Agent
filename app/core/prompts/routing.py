@@ -4,10 +4,7 @@ from ._render import _fill
 
 # --------------------------------------------------------------------------- #
 # Intent routing (chat vs document question)
-# --------------------------------------------------------------------------- #
-# A language-agnostic router: the model classifies intent, so we never enumerate
-# greetings/words. Mirrors how LlamaIndex RouterQueryEngine / agent tool-routing
-# decide whether a turn needs retrieval.
+# Language-agnostic intent classifier (no greeting/word enumeration).
 ROUTE_PROMPT = """You route a message for a document Q&A assistant. Choose exactly one label.
 
 - "chat": social or meta — greetings, thanks, acknowledgements, chit-chat, or
@@ -48,12 +45,8 @@ def build_route_prompt(query: str, history_text: str) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# Turn router (self-querying): intent + which documents + sub-queries (Level 3)
-# --------------------------------------------------------------------------- #
-# ONE call replaces the old intent router *and* the title-matching ``_detect_docs``:
-# a fast model reads the message + Document Cards and returns the intent and the
-# documents the message is about — chosen by content, not by matching file names.
-# ``target_doc_ids: []`` means "the whole folder" (no separate global/specific label).
+# Turn router (self-querying): intent + which documents + sub-queries
+# One call returns intent and documents (chosen by content, not file names).
 TURN_ROUTER_PROMPT = """You route one message for a document Q&A assistant and decide which documents it is about.
 
 Documents in the folder (id | file name | summary):

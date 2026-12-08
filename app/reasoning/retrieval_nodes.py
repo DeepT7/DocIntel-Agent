@@ -1,14 +1,4 @@
-"""Retrieval-side node: explicit-table lookup plus vector search with a score gate.
-
-Section lookup is no longer part of retrieval. The answer model reads a section
-on demand through the ``read_section`` tool, so this node only does the two
-deterministic things retrieval is good at:
-
-* resolve an explicit "Table N" reference by metadata (always wins, never
-  depends on how well the wording embeds);
-* rank the rest by vector similarity, then drop weak tail hits below
-  ``SCORE_THRESHOLD``. Metadata-locked chunks (the table hits) always pass.
-"""
+"""Retrieval node: explicit-table lookup plus vector search gated by ``SCORE_THRESHOLD``."""
 
 from app.core.config import (
     DEFAULT_TOP_K,
@@ -31,9 +21,7 @@ def retrieve_node(state: RAGState) -> dict:
     locked_chunk_ids: set[str] = set()
     results: list[dict] = []
 
-    # Explicit "Table N" references are a metadata lookup, so they are fetched
-    # first and locked: the requested table is guaranteed to reach the answer
-    # even when its stub does not rank well for the surrounding wording.
+    # Explicit "Table N" references are locked in first so they always reach the answer.
     table_refs = extract_table_references(query)
     if table_refs:
         for chunk in table_chunks(scope, table_refs, paths=doc_paths):
@@ -46,8 +34,7 @@ def retrieve_node(state: RAGState) -> dict:
             if len(results) >= MAX_SECTION_CHUNKS:
                 break
 
-    # Vector retrieval: the router may already have split a comparison into
-    # per-side sub-queries, so run each and merge (dedup by chunk_id).
+    # Vector retrieval: merge per-side sub-queries when the router split a comparison.
     if len(results) < MAX_SECTION_CHUNKS:
         queries = state.get("queries") or []
         if len(queries) > 1:
@@ -80,9 +67,7 @@ def retrieve_node(state: RAGState) -> dict:
             if len(results) >= MAX_SECTION_CHUNKS:
                 break
 
-    # Deterministic relevance gate: a locked chunk is exactly what the user
-    # asked for and always passes; the vector remainder must clear the cosine
-    # threshold so weak tail hits do not pad the answer context.
+    # Relevance gate: locked chunks always pass; the rest must clear the cosine threshold.
     relevant = [
         chunk
         for chunk in results

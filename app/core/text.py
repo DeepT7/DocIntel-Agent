@@ -1,13 +1,4 @@
-"""Text sanitisation helpers.
-
-Bytes that cannot be decoded as UTF-8 (e.g. filenames on a Windows mount, or
-terminal input under a non-UTF-8 codepage) are turned by Python into lone
-surrogates in the range U+DC80-U+DCFF. Those surrogates are not valid Unicode
-and raise ``UnicodeEncodeError`` when printed or written as UTF-8.
-
-``clean_text`` round-trips such strings through ``surrogateescape`` so the stray
-byte is recovered, then decodes with ``replace`` to drop it cleanly.
-"""
+"""Text sanitisation: strip lone surrogates that break UTF-8 encoding."""
 
 
 def clean_text(value):
@@ -17,7 +8,7 @@ def clean_text(value):
     try:
         return value.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
     except UnicodeEncodeError:
-        # Lone high surrogates are not handled by surrogateescape; fall back.
+        # Lone high surrogates are not handled by surrogateescape.
         return value.encode("utf-8", "replace").decode("utf-8", "replace")
 
 

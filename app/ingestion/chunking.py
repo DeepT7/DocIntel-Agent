@@ -1,12 +1,4 @@
-"""Turn extracted document blocks into embedded chunk records.
-
-Tables and images are no longer embedded as raw text. This chunker emits
-compact *stub* chunks (``table_stub`` / ``image_stub``) that carry the semantic
-context needed for retrieval (columns, key row entities, caption), while the
-full raw content is stored on disk under the local asset store
-(``data/index/assets``) keyed by a deterministic ``asset_id``. A later Agent
-tool reads the raw content back via that id.
-"""
+"""Turn extracted document blocks into embedded chunk records, using stub chunks for tables/images."""
 
 import re
 from pathlib import Path
@@ -48,6 +40,39 @@ def _split_text(text: str, target_chars: int, max_chars: int) -> list[str]:
     if current:
         chunks.append(current)
     return chunks
+
+
+def _pack_units(
+    units: list[tuple[str, int | None]], target_chars: int, max_chars: int
+) -> list[tuple[str, int | None]]:
+    """Pack ``(paragraph, page)`` units into chunks tagged by their start page."""
+    parts: list[tuple[str, int | None]] = []
+    current = ""
+    current_page: int | None = None
+
+    for paragraph, page in units:
+        paragraph = paragraph.strip()
+        if not paragraph:
+            continue
+        candidate = f"{current}\n\n{paragraph}".strip() if current else paragraph
+        if len(candidate) <= target_chars:
+            if not current:
+                current_page = page
+            current = candidate
+            continue
+        if current:
+            parts.append((current, current_page))
+            current = ""
+        if len(paragraph) <= max_chars:
+            current = paragraph
+            current_page = page
+            continue
+        for start in range(0, len(paragraph), max_chars):
+            parts.append((paragraph[start : start + max_chars], page))
+
+    if current:
+        parts.append((current, current_page))
+    return parts
 
 
 TABLE_RE = re.compile(r"^\s*\**\s*(table|bảng)\s*([A-Za-z]?\.?\d+(?:\.\d+)*[a-z]?)\s*[:.\-]", re.IGNORECASE)
@@ -93,12 +118,7 @@ def _table_caption_index(blocks: list[dict], index: int) -> int | None:
 
 
 def _merge_page_break_tables(blocks: list[dict]) -> list[dict]:
-    """Merge tables split across page breaks into one table.
-
-    Two ``table`` blocks are merged when they are adjacent (or separated by a
-    short page marker), the second one has no author caption of its own, and it
-    shares the first table's column count. A repeated header row is dropped.
-    """
+    """Merge tables split across page breaks into one table."""
     result: list[dict] = []
     index = 0
     while index < len(blocks):
@@ -147,13 +167,7 @@ def _merge_page_break_tables(blocks: list[dict]) -> list[dict]:
 
 
 def _attach_table_captions(blocks: list[dict]) -> list[dict]:
-    """Resolve picture-text regions and attach author captions to tables.
-
-    - A table with an adjacent author caption gets that caption (primary signal).
-    - A picture-text region is kept only when its caption says "Table N" (its
-      text is the table content); figure/chart text is dropped.
-    - The caption block is removed from the body so it is not duplicated.
-    """
+    """Resolve picture-text regions and attach author captions to tables."""
     consumed: set[int] = set()
     promotions: dict[int, tuple[str, str]] = {}
     for index, block in enumerate(blocks):
@@ -225,11 +239,7 @@ def _chunk_record(
     extra: dict | None = None,
     page: int | None = None,
 ) -> dict:
-    """One embedded chunk, prefixed with a contextual header.
-
-    ``page`` is the 1-indexed start page (PDF) or slide (PPTX) of the chunk. A
-    chunk that spans a page break records only its starting page.
-    """
+    """One embedded chunk, prefixed with a contextual header."""
     section_titles = list(section.get("titles") or [])
     section_depths = list(section.get("depths") or [])
     section_numbers = list(section.get("numbers") or [])
@@ -275,11 +285,7 @@ def _chunk_record(
 
 
 def _section_for_heading(stack: list[dict], block: dict, used_ids: set[str], top_count: int) -> tuple[dict, int]:
-    """Build the tree node for a heading block and return (node, top_count).
-
-    The id is purely positional (``x1``, ``x1.x2``); the printed number is kept
-    separately because it is not unique in real documents.
-    """
+    """Build the tree node for a heading block and return (node, top_count)."""
     raw_heading = block["text"]
     clean = clean_heading(raw_heading) or raw_heading
     number, _ = split_section_number(clean)
@@ -337,8 +343,7 @@ def build_chunks_for_file(root: Path, path: Path, assets_dir: Path | None = None
         "raw_level": 0,
         "depth": 1,
     }
-    body: list[str] = []
-    body_page: int | None = None
+    body: list[tuple[str, int | None]] = []
     tables_manifest: list[dict] = []
     table_index = 0
     pic_index = 0
@@ -366,15 +371,13 @@ def build_chunks_for_file(root: Path, path: Path, assets_dir: Path | None = None
         return " > ".join(header_titles)
 
     def emit_body() -> None:
-        nonlocal seq, body, body_page
-        text = "\n\n".join(body).strip()
-        page = body_page
+        nonlocal seq, body
+        units = body
         body = []
-        body_page = None
-        if not text:
+        if not units:
             return
         section = section_info("text")
-        for part in _split_text(text, CHUNK_TARGET_CHARS, CHUNK_MAX_CHARS):
+        for part, page in _pack_units(units, CHUNK_TARGET_CHARS, CHUNK_MAX_CHARS):
             seq += 1
             chunks.append(
                 _chunk_record(
@@ -389,9 +392,7 @@ def build_chunks_for_file(root: Path, path: Path, assets_dir: Path | None = None
             node, top_count = _section_for_heading(stack, block, used_ids, top_count)
             stack.append(node)
         elif block["type"] in ("text", "picture"):
-            if not body:
-                body_page = block.get("page")
-            body.append(block["text"])
+            body.append((block["text"], block.get("page")))
         elif block["type"] == "table":
             emit_body()
             seq += 1
@@ -458,7 +459,7 @@ def build_chunks_for_file(root: Path, path: Path, assets_dir: Path | None = None
                     section, part, seq, extra, page=block.get("page"),
                 )
             )
-            body.append(f"[Ref Table: {table_id} - {caption}]")
+            body.append((f"[Ref Table: {table_id} - {caption}]", block.get("page")))
             table_index += 1
 
     emit_body()
@@ -502,7 +503,7 @@ def build_chunks_for_file(root: Path, path: Path, assets_dir: Path | None = None
                 overview_section, part, seq, extra, page=page,
             )
         )
-        body.append(f"[Ref Image: {image_id} - {caption or image_id}]")
+        body.append((f"[Ref Image: {image_id} - {caption or image_id}]", page))
         pic_index += 1
 
     emit_body()

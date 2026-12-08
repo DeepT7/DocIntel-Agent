@@ -1,8 +1,4 @@
-"""Embedding client.
-
-Batches text through OpenRouter with retry. Embeddings are deterministic, so
-they are cached by text hash in SQLite (see ``embedding_cache_store``).
-"""
+"""Embedding client: batched OpenRouter calls with retry (cache lives in ``embedding_cache_store``)."""
 
 import os
 import re
@@ -22,8 +18,7 @@ from app.core.config import (
 
 load_dotenv()
 
-# Re-exported under the original names so the rest of this module does not
-# change; the canonical values live in config.
+# Re-exported under original names; canonical values live in config.
 MAX_RETRIES = EMBED_MAX_RETRIES
 BASE_DELAY = EMBED_BASE_DELAY
 

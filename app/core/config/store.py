@@ -9,8 +9,7 @@ from .base import ConfigGroup, env_str
 
 class StoreSettings(ConfigGroup):
     # Embedded mode (path) allows only ONE process at a time. Set QDRANT_URL to
-    # an HTTP endpoint to use a real Qdrant server instead, which allows many
-    # processes to share the same data concurrently.
+    # an HTTP endpoint to share data across processes.
     qdrant_url: str = Field(default_factory=lambda: env_str("QDRANT_URL", default=""))
     # Empty means "use ``paths.qdrant_path``"; set explicitly to override only
     # the embedded storage folder.

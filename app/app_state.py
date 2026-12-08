@@ -1,23 +1,7 @@
-"""Shared app state across surfaces.
+"""Shared app state: folder-level values plus per-conversation data, persisted to JSON.
 
-Two levels, so chats cannot contaminate each other:
-
-- app / folder level: ``scope``, ``recent``, ``excluded_docs``
-- conversation level: ``conversations[conv_id]`` with ``messages``,
-  ``active_docs``, ``primary_docs``, ``last_used_docs`` and ``updated_at``
-
-Only the app level is shared. Every mutable conversational value lives inside its
-own conversation object; ``new_conversation()`` creates a fresh, empty one.
-
-Graph isolation: nothing under ``app/reasoning`` reads this module. The server
-injects the conversation's data into ``run_rag`` as arguments (see ``main.ask``),
-so a graph turn can only see the conversation that started it.
-
-Concurrency: FastAPI runs sync endpoints in a thread pool, so two turns can be
-appended at once. Every read-modify-write goes through ``_mutate`` (a process-wide
-RLock) and the file is replaced atomically, so concurrent requests cannot lose
-each other's turns or leave a half-written JSON file. This assumes a single
-uvicorn process; with multiple workers, use an OS-level file lock instead.
+Concurrency: every read-modify-write goes through ``_mutate`` (process-wide RLock)
+with an atomic file replace; this assumes a single process.
 """
 
 import json
@@ -163,8 +147,7 @@ def _conversation(state: dict, conversation_id: str) -> dict:
 
 
 # --------------------------------------------------------------------------- #
-# App / folder level (shared by every conversation)
-# --------------------------------------------------------------------------- #
+# App / folder level (shared)
 def set_scope(scope: str, conversation_id: str = DEFAULT_CONVERSATION) -> dict:
     def apply(state: dict) -> dict:
         root = normalize_root(scope)
@@ -180,7 +163,7 @@ def set_scope(scope: str, conversation_id: str = DEFAULT_CONVERSATION) -> dict:
             conv["primary_docs"] = []
             conv["last_used_docs"] = []
 
-        # The active chat starts fresh in the new folder (see IMP-003).
+        # The active chat starts fresh in the new folder.
         conv = _conversation(state, conversation_id)
         conv["messages"] = []
         return state
@@ -193,8 +176,7 @@ def get_scope() -> str | None:
 
 
 # --------------------------------------------------------------------------- #
-# Settings (user preferences; persisted like everything else)
-# --------------------------------------------------------------------------- #
+# Settings
 def get_settings() -> dict:
     return dict(load().get("settings") or {})
 
@@ -280,7 +262,6 @@ def clear_session(conversation_id: str = DEFAULT_CONVERSATION) -> None:
 
 # --------------------------------------------------------------------------- #
 # Conversation documents: working set + focus + inherited scope
-# --------------------------------------------------------------------------- #
 def _clean(paths: list[str]) -> list[str]:
     return [p for p in dict.fromkeys(paths or []) if p]
 
@@ -344,7 +325,6 @@ def snapshot(conversation_id: str = DEFAULT_CONVERSATION) -> dict:
 
 # --------------------------------------------------------------------------- #
 # Explicit source selection (folder level)
-# --------------------------------------------------------------------------- #
 def get_excluded_docs() -> list[str]:
     return load().get("excluded_docs", [])
 

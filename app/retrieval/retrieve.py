@@ -1,14 +1,4 @@
-﻿"""Retrieval over the local Qdrant collection.
-
-The collection stores two vectors per point:
-
-- ``dense``: the semantic embedding (OpenRouter/Gemini model).
-- ``bm25``: a sparse BM25 vector (FastEmbed), scored with Qdrant's IDF modifier.
-
-``vector_search`` fuses the two with Qdrant's native Reciprocal Rank Fusion via
-the Query API (``prefetch`` + ``Fusion.RRF``). ``dense_search`` exposes the
-semantic signal alone, which is useful for comparison.
-"""
+﻿"""Retrieval over the local Qdrant collection: hybrid dense+BM25 (RRF), dense-only, and payload lookups."""
 
 import json
 import re
@@ -26,6 +16,7 @@ from app.core.config import (
     REFERENCE_DENSITY_WINDOW,
     REFERENCE_MIN_TEXT,
     REFERENCE_PENALTY,
+    SCROLL_PAGE_SIZE,
     SECTION_CHUNKS_LIMIT,
     SPARSE_MODEL,
     SPARSE_VECTOR_NAME,
@@ -35,9 +26,7 @@ from app.core.scope import normalize_root
 from app.retrieval.embeddings import embed_texts
 from app.retrieval.store import get_client
 
-# Resolved lazily at query time: importing this module (e.g. for `answer._generate`
-# or the intent router) must not open the embedded DB and take its single-process
-# lock. `get_client()` returns the shared, cached instance.
+# Client resolved lazily at query time so importing this module never opens the embedded DB.
 COLLECTION_NAME = QDRANT_COLLECTION
 
 
@@ -56,12 +45,7 @@ def _path_condition(paths: "str | list[str] | None"):
 
 
 def _scope_filter(scope: str | None, paths: "str | list[str] | None" = None):
-    """Restrict a query to one folder root and/or a set of documents.
-
-    ``scope`` filters on the folder root; ``paths`` narrows to one or many
-    documents (the relative path stored in the payload). Returns ``None`` when
-    neither is set, meaning "search everything".
-    """
+    """Restrict a query to one folder root and/or set of paths (``None`` when unset)."""
     must = []
     if scope:
         must.append(
@@ -75,11 +59,7 @@ def _scope_filter(scope: str | None, paths: "str | list[str] | None" = None):
     return models.Filter(must=must) if must else None
 
 
-# Bibliography-like sections rank high for short queries but are rarely the
-# answer. We do NOT drop them (a user may ask about the references themselves);
-# we only down-weight them. Detection combines a heading hint with a
-# language-independent "citation density" signal so it generalizes beyond
-# English/AI papers.
+# Bibliography-like sections rank high for short queries; down-weight (not drop) them.
 _REFERENCE_HEADING_RE = re.compile(
     r"\b(references|bibliography|works\s+cited|acknowledg|tài\s+liệu\s+tham\s+khảo)",
     re.IGNORECASE,
@@ -131,6 +111,7 @@ def _to_result(payload: dict, score: float, semantic: float, keyword: float) -> 
         "chunk_type": payload.get("chunk_type", "text"),
         "context_header": payload.get("context_header"),
         "char_count": payload.get("char_count", 0),
+        "page": payload.get("page"),
         "text": payload.get("text"),
         "caption": payload.get("caption"),
         "table_number": payload.get("table_number"),
@@ -170,11 +151,7 @@ def vector_search(
     scope: str | None = None,
     paths: "str | list[str] | None" = None,
 ) -> list[dict]:
-    """Native hybrid search: dense + sparse BM25 fused with RRF inside Qdrant.
-
-    ``scope`` restricts results to one folder root (payload field ``root``);
-    ``paths`` further restricts to one or many documents.
-    """
+    """Native hybrid search: dense + sparse BM25 fused with RRF; ``scope``/``paths`` narrow results."""
     query = query.strip()
     if not query:
         return []
@@ -187,8 +164,7 @@ def vector_search(
     fetch_limit = max(top_k * FETCH_MULTIPLIER, top_k + FETCH_MIN_EXTRA)
     prefetch_limit = max(fetch_limit * 2, HYBRID_PREFETCH_LIMIT)
 
-    # The fused RRF score is only a rank aggregate, so fetch the dense cosine
-    # separately to keep a calibrated ``semantic_score`` for the relevance gate.
+    # Fuse in Qdrant but fetch dense cosine separately for a calibrated ``semantic_score``.
     dense_hits = get_client().query_points(
         collection_name=COLLECTION_NAME,
         query=query_embedding,
@@ -221,9 +197,7 @@ def vector_search(
         query_filter=qfilter,
     ).points
 
-    # Down-weight bibliography-like chunks instead of dropping them: they stop
-    # crowding the top for content queries, yet remain reachable when the query
-    # is genuinely about references.
+    # Down-weight (not drop) bibliography-like chunks so content queries still rank well.
     reference_penalty = REFERENCE_PENALTY
     scored = []
     for hit in fused:
@@ -242,17 +216,7 @@ def section_chunks(
     limit: int = SECTION_CHUNKS_LIMIT,
     include_descendants: bool = False,
 ) -> list[dict]:
-    """All indexed chunks of one or more sections, in document order.
-
-    ``section_ids`` are the canonical materialized-path ids stored at ingestion
-    (``s4``, ``s4.1``, with ``x`` fallbacks for unnumbered headings). With
-    ``include_descendants=True`` the filter is applied to
-    ``section_ancestors``, so a parent id returns its whole subtree (and a child
-    id returns just that branch, including its table chunks). With
-    ``include_descendants=False`` it filters the exact ``section_id`` — used by
-    "small-to-big" expansion to pull a chunk's own section without exploding a
-    parent into every descendant.
-    """
+    """All chunks of one or more sections in document order; ``include_descendants`` filters ``section_ancestors``."""
     ids = [section_ids] if isinstance(section_ids, str) else list(section_ids or [])
     ids = [section_id for section_id in dict.fromkeys(ids) if section_id]
     if not path or not ids:
@@ -302,12 +266,7 @@ def table_chunks(
     paths: "str | list[str] | None" = None,
     limit: int = TABLE_LOOKUP_LIMIT,
 ) -> list[dict]:
-    """Table stubs whose ``table_number`` matches an explicit reference.
-
-    This is a payload filter, not a text search, so "Table 2" always retrieves
-    the chunks captioned "Table 2" even when the query wording does not embed
-    well. Case variants are accepted so "table a.1" matches a stored "A.1".
-    """
+    """Table stubs whose ``table_number`` matches a reference (payload filter, case variants)."""
     numbers = [number for number in dict.fromkeys(table_numbers or []) if number]
     if not numbers:
         return []
@@ -351,13 +310,56 @@ def table_chunks(
     ]
 
 
-def document_outline(scope: str | None, path: str) -> dict:
-    """A document's title and canonical section tree, in reading order.
+def page_chunks(
+    scope: str | None,
+    path: str,
+    pages: list[int],
+    limit: int = SCROLL_PAGE_SIZE,
+) -> list[dict]:
+    """Chunks whose page is in ``pages`` for one document, in document order (exact match, not a range)."""
+    if not path:
+        return []
 
-    The tree lives in the Document Card, which is RAM-cached, so the normal turn
-    does not scroll Qdrant. ``ensure_outline`` is the one-time migration path for
-    cards created before the canonical tree existed.
-    """
+    wanted = sorted({int(page) for page in pages if isinstance(page, int) and page > 0})
+    if not wanted: 
+        return []
+    
+    must = [
+        models.FieldCondition(key="path", match=models.MatchValue(value=path)),
+        models.FieldCondition(
+            key="page", match=models.MatchAny(any=wanted)
+        ),
+    ]
+    if scope:
+        must.append(
+            models.FieldCondition(
+                key="root", match=models.MatchValue(value=normalize_root(scope))
+            )
+        )
+
+    points, _ = get_client().scroll(
+        collection_name=COLLECTION_NAME,
+        limit=limit,
+        with_payload=True,
+        with_vectors=False,
+        scroll_filter=models.Filter(must=must),
+    )
+
+    def order(point) -> int:
+        chunk_id = (point.payload or {}).get("chunk_id", "")
+        try:
+            return int(chunk_id.rsplit(":", 1)[1])
+        except (IndexError, ValueError):
+            return 0
+
+    return [
+        _to_result(point.payload or {}, 0.0, 0.0, 0.0)
+        for point in sorted(points, key=order)
+    ]
+
+
+def document_outline(scope: str | None, path: str) -> dict:
+    """A document's title and section tree, in reading order (from the RAM-cached card)."""
     if not path:
         return {"title": path, "sections": [], "tree": []}
 

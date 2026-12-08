@@ -55,7 +55,7 @@ Một process Python
 |---|---|---|
 | **Scope** | một folder root (`root` payload) | chuẩn hoá `normalize_root` |
 | **Source** | một file trong scope | `path`, `file_id`, `title` |
-| **Chunk** | đơn vị retrieval | `dense` + `bm25`, có `table_number`/`caption` |
+| **Chunk** | đơn vị retrieval | `dense` + `bm25`, có `table_number`/`caption`, `page` (số trang PDF / slide PPTX) |
 | **Insight** | tóm tắt cache của 1 file | map-reduce, invalidate theo hash |
 | **Answer** | câu trả lời hỏi–đáp trên folder | qua `rag_graph` có `scope`, đa lượt |
 | **Job** | tác vụ nền | `queued\|running\|done\|error`, có `result` |
@@ -66,7 +66,7 @@ Một process Python
 app/core/scope.py            normalize_root
 app/core/sections.py         canonical section tree: section_id/ancestors + render
 app/core/prompts/            answer (system/user + manifest) / condense / classify / judge / insight
-app/ingestion/folder.py      sync_folder, chunk, positional section ids (INDEX_VERSION=17)
+app/ingestion/folder.py      sync_folder, chunk, positional section ids (INDEX_VERSION=18)
 app/retrieval/retrieve.py    vector_search(scope, paths) · section_chunks(section_id/ancestors)
 app/retrieval/store.py       Qdrant client dùng chung + khoá 1 process (filelock)
 app/retrieval/embedding_cache_store.py  embedding cache SQLite (text hash -> float32 BLOB)
@@ -155,7 +155,7 @@ Chỉ mở **một** tiến trình dùng Qdrant tại một thời điểm.
 
 - `root` chuẩn hoá `normalize_root` (absolute, forward slash); query lọc `root` **chính xác** (scope cha không lẫn con).
 - `file_id = md5(rel_path)` — đa root thì `rel_path` trùng → trùng `file_id`; phải key theo `(root, rel_path)` khi mở rộng.
-- `INDEX_VERSION=17` buộc re-upsert payload (dense tái dùng cache, không re-embed).
+- `INDEX_VERSION=18` buộc re-upsert payload (dense tái dùng cache, không re-embed).
 - Qdrant embedded chỉ một process: mọi truy cập qua `app/retrieval/store.get_client()`.
 - Insight cache ở `data/index/insights/<root_key>_<file_key>.json`, invalidate theo `file_hash`; ngắn 1 pass, dài map-reduce (ngân sách theo `prompt_char_budget(MAX_TOKENS["insight_single"|"insight_map"])`).
 - Embedding cache nằm trong SQLite (`embedding_cache` trong `data/index/metadata.sqlite3`), key `(sha256(chunk text), model)`, vector `float32` BLOB. Tra theo lô `IN (...)` nên chỉ đọc vector của lượt index hiện tại — RAM không tăng theo kích thước corpus. Prune = `DELETE` theo lô, ngưỡng `live_points * 1.5 + 200`. Cache JSONL cũ (`embeddings_cache.jsonl`) đã được migrate một lần sang SQLite rồi xoá (script migrate đã gỡ).
@@ -171,7 +171,7 @@ Chỉ mở **một** tiến trình dùng Qdrant tại một thời điểm.
 
 **No-Context / Notes Only**: khi mọi nguồn Off, `/api/ask` **không gọi router**, không gửi Document Cards; gọi `answer_without_context()` với system prompt `NO_CONTEXT_SYSTEM`. Model chỉ dùng: lịch sử, notes đang mở, **tên file** (metadata), kiến thức chung. Câu hỏi cần nội dung tài liệu → xin user bật ≥1 nguồn (không bịa); kiến thức chung → nhắc "chưa bật tài liệu"; chat vẫn trả lời tự nhiên.
 
-**Cấp độ 2a — Contextual Chunk Headers**: mỗi chunk gắn header `[Document: <file> | Section: <breadcrumb>]` **trước khi embed**; breadcrumb **tối đa 3 bậc** từ cây canonical (không `**`/hậu tố `(Table)`). Payload thêm: `section_id` (`x1`, `x1.x2` — id định vị), `section_ancestors`, `section_titles`, `section_depths`, `section_number`, `section_title_clean`, `raw_heading`, `chunk_type`. `INDEX_VERSION` → `17`.
+**Cấp độ 2a — Contextual Chunk Headers**: mỗi chunk gắn header `[Document: <file> | Section: <breadcrumb>]` **trước khi embed**; breadcrumb **tối đa 3 bậc** từ cây canonical (không `**`/hậu tố `(Table)`). Payload thêm: `section_id` (`x1`, `x1.x2` — id định vị), `section_ancestors`, `section_titles`, `section_depths`, `section_number`, `section_title_clean`, `raw_heading`, `chunk_type`. Mỗi chunk còn mang `page` (số nguyên 1-indexed: trang PDF hoặc slide PPTX của đoạn đầu chunk; rỗng với định dạng không phân trang). `INDEX_VERSION` → `18`.
 
 **Cấp độ 2b — Document Registry (thẻ căn cước)**: `capabilities/registry.py` dựng thẻ/file (`title`, `summary`, `keywords/entities`, `sections`), cache theo content-hash, lưu `data/index/registry/<root>.json`. Thẻ lưu **`outline_tree`** (`id`, `title`, `level`, `children`) và `sections` là text thụt cấp của cùng cây. `POST /api/sync` cập nhật `outline_tree` từ chunk vừa index (hoặc scroll Qdrant **một lần** nếu thiếu); chat đọc cây từ **RAM cache**, không scroll mỗi lượt. Endpoint `/api/registry`, `/api/card`, `POST /api/registry` (job). Mục đích: tìm file theo **nội dung** dù chunk không nêu tên file.
 
@@ -185,7 +185,7 @@ Chọn theo **nội dung** (file_name + title + summary). `rewritten_queries` (E
 **Câu hỏi cấu trúc (Canonical Section Tree + On-demand read)**:
 1. Ingestion sinh **positional path** mỗi heading: `section_id` (`x1`, `x1.x2`, …; trùng thêm `-2`), `section_ancestors`, `section_titles`, `section_depths`. Số mục in trên tài liệu được lưu riêng (`section_number`), **không** dùng để tạo id. Bảng dùng **cùng `section_id`** với mục chứa nó (khác `chunk_type=table`).
 2. Thẻ lưu `outline_tree`; đọc từ **RAM cache**, không scroll Qdrant.
-3. Không còn resolver chạy trước retrieve. Model đọc mục qua tool: `list_sections` (outline có id/số/title) để tìm id, rồi `read_section` (`section` = id, số, hoặc title). `match_section` trong `app/tools/builtin/section_match.py` khớp: exact id → exact number → exact title; mơ hồ/không có → trả lỗi kèm ứng viên.
+3. Không còn resolver chạy trước retrieve. Model đọc mục qua tool: `list_sections` (outline có id/số/title) để tìm id, rồi `read_section` (`section` = id, số, hoặc title). `match_section` trong `app/tools/builtin/section_match.py` khớp: exact id → exact number → exact title; mơ hồ/không có → trả lỗi kèm ứng viên. Đọc theo trang bằng `read_page(doc_id, pages)` — lọc payload `page` qua `retrieve.page_chunks` (PDF trang / PPTX slide, 1-indexed, cho phép trang không liên tiếp); định dạng không phân trang (DOCX/MD/HTML/TXT) trả redirect sang `list_sections`/`read_section`.
 4. `section_chunks` lọc `section_ancestors` bằng `MatchAny`, phục vụ small-to-big và `read_section`: mục con → đúng nhánh (+ bảng); mục cha → **toàn cây con**; nhiều mục → `MatchAny(any=[x1, x2])`.
 5. Trong `retrieve_node`, chỉ "Table N" được lock theo `table_number` (`locked_chunk_ids`) và đi thẳng qua score gate; phần còn lại vẫn qua `SCORE_THRESHOLD`. Không có `section_locked_chunk_ids`, `resolve_section`, `_looks_like_section_query`, `is_section_request`. Đã gỡ `MatchValue(section_heading)` và `heading_search`/`_heading_matches`.
 

@@ -1,9 +1,4 @@
-"""Mechanism 1 — lazy directory traversal.
-
-Only directory entries and file metadata (path, name, size, mtime) are read.
-File contents are never opened here, so scanning a folder with thousands of
-large PDFs costs a handful of ``stat`` calls and no RAM.
-"""
+"""Lazy directory traversal that reads metadata only, never file contents."""
 
 from __future__ import annotations
 
@@ -32,11 +27,7 @@ def _is_supported(name: str) -> bool:
 
 
 def iter_files(root: str | Path) -> Iterator[FileMeta]:
-    """Yield one ``FileMeta`` per supported file, depth-first and lazily.
-
-    Hidden files/directories (``.git``, ``.obsidian``, ...) are skipped, as are
-    symlinked files and directories (they can create cycles).
-    """
+    """Yield one ``FileMeta`` per supported file, depth-first and lazily."""
     root_path = Path(root)
     stack: list[Path] = [root_path]
     while stack:
@@ -97,16 +88,7 @@ def file_meta(root: str | Path, rel_path: str) -> FileMeta | None:
 
 
 def scan_tree(root: str | Path) -> dict:
-    """Nested folder/file tree built from metadata only.
-
-    Shape::
-
-        {"name": "docs", "path": "", "type": "folder", "children": [
-            {"name": "guide.md", "path": "guide.md", "type": "file",
-             "size": 1203, "mtime_ns": 1700000000000000000},
-            {"name": "api", "path": "api", "type": "folder", "children": [...]},
-        ]}
-    """
+    """Nested folder/file tree built from metadata only."""
     root_path = Path(root)
     tree: dict = {"name": root_path.name, "path": "", "type": "folder", "children": []}
     folders: dict[str, dict] = {"": tree}

@@ -1,10 +1,4 @@
-"""Capability: a document's canonical outline and one or more whole sections.
-
-These are the two structural building blocks the self-querying retriever uses,
-exposed as tools so the UI (or a future agent) can browse a document before
-searching: list its canonical section tree, then read a section by its
-materialized-path id (``s4``, ``s4.1``).
-"""
+"""Capability: a document's outline and whole-section reads."""
 
 from app.core.config import SECTION_CHUNKS_LIMIT
 from app.retrieval.retrieve import document_outline, section_chunks

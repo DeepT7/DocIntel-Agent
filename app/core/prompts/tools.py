@@ -1,9 +1,4 @@
-"""Prompts sent to tool-internal models (not to the answer model).
-
-These never appear in the answer turn's context: they go to a small auxiliary
-model the tool itself runs — the utility model that picks raw tables to fetch, and
-the vision model that reads one figure for ``inspect_image``.
-"""
+"""Prompts for tool-internal models (never shown to the answer model)."""
 
 from ._render import _fill
 

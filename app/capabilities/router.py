@@ -1,24 +1,7 @@
-"""Capability: turn router — intent + document scope + sub-queries (Level 3).
+"""Capability: turn router -- intent + document scope + sub-queries in one model call.
 
-Replaces the old split of ``classify_intent`` (chat/followup/question) and the
-title-matching ``_detect_docs`` with ONE model call. The model reads the
-message, the Document Cards and the documents still open from the previous turn,
-and returns:
-
-    {"intent": ..., "scope_mode": ..., "target_doc_ids": [...], "rewritten_queries": [...]}
-
-``scope_mode`` makes the *reason* for a scope explicit, so an empty
-``target_doc_ids`` is no longer ambiguous:
-
-    EXPLICIT_DOCS    message names/describes documents -> use target_doc_ids
-    INHERIT_PREVIOUS continues the thread, no new doc  -> inherit current docs
-    GLOBAL_FOLDER    whole-folder question / new topic -> search everything
-
-Documents are chosen by *content* (file name + title + summary), not by matching
-file names, so "the paper that imitates proprietary models" finds the right file
-even when its title never appears. ``resolve_scope`` is the deterministic
-guardrail: a follow-up that forgot its documents inherits the previous turn
-instead of silently searching the whole folder.
+Documents are chosen by content (name + title + summary); ``resolve_scope`` is the
+deterministic guardrail around the LLM.
 """
 
 import json
@@ -40,11 +23,7 @@ VALID_SCOPE_MODES = {"EXPLICIT_DOCS", "INHERIT_PREVIOUS", "GLOBAL_FOLDER"}
 
 
 def _cards_for(scope: str) -> list[dict]:
-    """The router's view of the folder: id + file name + title + summary.
-
-    Deliberately the same minimal metadata a skill exposes (id/name/description):
-    enough to tell what a file is about, without bloating the router prompt.
-    """
+    """The router's view of the folder: id + file name + title + summary."""
     from app.capabilities.registry import list_cards
 
     cards = list_cards(scope)
@@ -93,9 +72,7 @@ def route(
 ) -> dict:
     """Return ``{"intent", "scope_mode", "doc_paths", "queries"}`` for one message.
 
-    ``current_docs`` is the exact scope used by the previous turn (paths). It is
-    injected into the prompt so the model does not have to rediscover it from the
-    last four messages.
+    ``current_docs`` is the previous turn's scope, injected into the prompt.
     """
     cards = _cards_for(scope)
     if not cards:
@@ -134,7 +111,7 @@ def route(
     intent = data.get("intent") if data.get("intent") in VALID_INTENTS else "question"
     scope_mode = str(data.get("scope_mode") or "").strip().upper()
     if scope_mode not in VALID_SCOPE_MODES:
-        scope_mode = ""  # resolve_scope applies the deterministic fallback
+        scope_mode = ""  # resolve_scope applies the fallback
 
     doc_paths: list[str] = []
     if intent in ("question", "followup"):
@@ -166,13 +143,11 @@ def resolve_scope(
     routed_docs: list[str],
     current_docs: list[str],
 ) -> list[str] | None:
-    """Deterministic scope resolution — the guardrail around the LLM router.
+    """Deterministic scope resolution -- the guardrail around the LLM router.
 
-    - EXPLICIT_DOCS: use the router's docs. If it forgot them on a follow-up,
-      inherit the previous turn instead of searching the whole folder.
-    - INHERIT_PREVIOUS: use the previous turn's docs (None when nothing is open).
-    - GLOBAL_FOLDER: search everything (None).
-    - Missing/invalid mode: trust explicit docs, else inherit on a follow-up.
+    EXPLICIT_DOCS uses the router's docs (a followup that lost them inherits the
+    previous turn); INHERIT_PREVIOUS uses the previous docs; GLOBAL_FOLDER returns
+    None (search everything). Invalid mode: trust explicit docs, else inherit.
     """
     if intent == "chat":
         return None
@@ -184,8 +159,7 @@ def resolve_scope(
         return current_docs or None
     if scope_mode == "GLOBAL_FOLDER":
         return None
-    # Router omitted or returned an invalid scope_mode.
-    if routed_docs:
+    # Router omitted or returned an invalid scope_mode.    if routed_docs:
         return routed_docs
     if intent == "followup":
         return current_docs or None

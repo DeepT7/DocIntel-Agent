@@ -1,11 +1,4 @@
-"""Mechanism 2b — debounced background index queue.
-
-The watcher can fire dozens of events while a file is being saved. ``submits``
-are stored as a set keyed by relative path (last action wins), then a single
-background thread waits until the folder stays quiet for ``debounce_seconds``
-before handing the batch to the indexer. The HTTP request that caused the change
-never waits for embeddings.
-"""
+"""Debounced background index queue: coalesce changes, then run one batch."""
 
 from __future__ import annotations
 

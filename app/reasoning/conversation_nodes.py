@@ -11,11 +11,7 @@ from app.reasoning.utility import classify_intent, condense_question
 
 @observe("classify_node", capture_output=False)
 def classify_node(state: RAGState) -> dict:
-    """Route the turn: chat / followup / question.
-
-    If the caller already classified (the server needs the label to choose the
-    document scope), reuse it instead of paying for a second model call.
-    """
+    """Route the turn: chat / followup / question (reuses a pre-set intent)."""
     intent = state.get("intent")
     if intent not in ("chat", "followup", "question"):
         intent = classify_intent(state["query"], state.get("chat_history"))
@@ -36,12 +32,7 @@ def chat_node(state: RAGState) -> dict:
 
 @observe("condense_node", capture_output=False)
 def condense_node(state: RAGState) -> dict:
-    """Rewrite a follow-up into a standalone query using chat history.
-
-    Only a follow-up depends on earlier turns, so any other turn skips the extra
-    model call: its own query is already self-contained. A ``standalone_query``
-    already in the state (e.g. produced by an upstream router) is reused as-is.
-    """
+    """Rewrite a follow-up into a standalone query using chat history."""
     query = state["query"]
     history = state.get("chat_history", []) or []
     standalone = str(state.get("standalone_query") or "")
