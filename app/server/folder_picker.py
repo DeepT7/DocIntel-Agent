@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import os
-import platform
 import shutil
 import subprocess
 import sys
 import threading
 
-TIMEOUT_SECONDS = 120
+from app.core.config import FOLDER_PICKER_TIMEOUT_SECONDS
+from app.core.scope import _is_wsl
+
+TIMEOUT_SECONDS = FOLDER_PICKER_TIMEOUT_SECONDS
 
 _TK_SCRIPT = """
 import tkinter as tk
@@ -121,10 +123,6 @@ if ($path) { [Console]::Out.Write($path) }
 """
 
 _PICKER_LOCK = threading.Lock()
-
-
-def _is_wsl() -> bool:
-    return "microsoft" in platform.uname().release.lower()
 
 
 def _uses_windows_dialog() -> bool:

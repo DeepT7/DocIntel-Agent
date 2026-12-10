@@ -3,7 +3,12 @@
 import re
 from pathlib import Path
 
-from app.core.config import BREADCRUMB_MAX_DEPTH, CHUNK_MAX_CHARS, CHUNK_TARGET_CHARS
+from app.core.config import (
+    BREADCRUMB_MAX_DEPTH,
+    CHUNK_MAX_CHARS,
+    CHUNK_TARGET_CHARS,
+    TABLE_MAX_ROW_KEYS,
+)
 from app.core.scope import normalize_root
 from app.core.sections import clean_heading, split_section_number
 from app.ingestion.assets import extract_assets
@@ -11,35 +16,7 @@ from app.ingestion.extract import extract_blocks, table_caption
 from app.ingestion.identity import file_id_for
 from app.ingestion.raw_assets import TABLES_DIRNAME, image_id_for, save_tables, table_id_for
 
-MAX_ROW_KEYS = 40
-
-
-def _split_text(text: str, target_chars: int, max_chars: int) -> list[str]:
-    """Greedily pack paragraphs up to target_chars, hard-splitting long ones."""
-    if len(text) <= max_chars:
-        return [text] if text else []
-
-    paragraphs = [part.strip() for part in text.split("\n\n") if part.strip()]
-    chunks: list[str] = []
-    current = ""
-
-    for paragraph in paragraphs:
-        candidate = f"{current}\n\n{paragraph}".strip() if current else paragraph
-        if len(candidate) <= target_chars:
-            current = candidate
-            continue
-        if current:
-            chunks.append(current)
-            current = ""
-        if len(paragraph) <= max_chars:
-            current = paragraph
-            continue
-        for start in range(0, len(paragraph), max_chars):
-            chunks.append(paragraph[start : start + max_chars])
-
-    if current:
-        chunks.append(current)
-    return chunks
+MAX_ROW_KEYS = TABLE_MAX_ROW_KEYS
 
 
 def _pack_units(

@@ -255,30 +255,6 @@ class AnswerNodeInjectionTest(unittest.TestCase):
         self.assertIn("| alpha | 1 |", captured["context"])
         self.assertIn("| alpha | 1 |", result["context"])
 
-    def test_answer_question_hydrates_table_stubs(self):
-        table_id = table_id_for(FILE_ID, "s1", 0)
-        raw = _raw_table(table_id, [["Item", "Cost"], ["alpha", "1"]])
-        chunk = _table_chunk(table_id)
-        captured = {}
-
-        def fake_generate(query, context, thinking=False):
-            captured["context"] = context
-            return "alpha costs 1."
-
-        with patch(
-            "app.tools.builtin.table_tools.read_raw_table", return_value=raw
-        ), patch(
-            "app.reasoning.answering.vector_search", return_value=[chunk]
-        ), patch(
-            "app.reasoning.answering.generate_answer", side_effect=fake_generate
-        ):
-            from app.reasoning.answering import answer_question
-
-            result = answer_question("What is the cost of alpha?")
-
-        self.assertIn("| alpha | 1 |", captured["context"])
-        self.assertIn("| alpha | 1 |", result["context"])
-
 
 if __name__ == "__main__":
     unittest.main()

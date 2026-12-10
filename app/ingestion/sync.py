@@ -1,7 +1,10 @@
 """Incremental folder sync: metadata diff -> re-index only what changed."""
 
 import json
+import logging
 from pathlib import Path
+
+from qdrant_client import models
 
 from app.core.config import (
     CACHE_PRUNE_MIN_EXTRA,
@@ -21,6 +24,8 @@ from app.ingestion.qdrant_index import (
     remove_paths,
 )
 from app.retrieval.store import get_client
+
+logger = logging.getLogger(__name__)
 
 
 def _resolve_root(root: Path) -> Path:
@@ -69,7 +74,7 @@ def _sync_outlines(root: Path, hashes: dict, chunks_by_path: dict, deleted: list
 
         return sync_outlines(root, hashes, chunks_by_path, deleted)
     except Exception as error:
-        print(f"warning: could not update document outlines: {error}")
+        logger.warning("could not update document outlines: %s", error)
         return {"updated": 0, "deleted": 0, "error": str(error)}
 
 
@@ -81,7 +86,7 @@ def _remove_insights(root: Path, deleted: list[str]) -> None:
         for rel_path in deleted:
             remove_insight(str(root), rel_path)
     except Exception as error:
-        print(f"warning: could not remove cached insights: {error}")
+        logger.warning("could not remove cached insights: %s", error)
 
 
 def _prune_cache_after_heal(client, stats: dict) -> None:
@@ -98,7 +103,12 @@ def _prune_cache_after_heal(client, stats: dict) -> None:
         stats["cache_pruned"] = prune_cache()["removed"]
 
 
-def _self_heal_reason(client, rows: dict, changed: list[str]) -> str | None:
+def _self_heal_reason(
+    client,
+    rows: dict,
+    changed: list[str],
+    scope: str | None = None,
+) -> str | None:
     """Why a "nothing changed" diff actually lost vectors, or None."""
     if not changed:
         cache_looks_indexed = False
@@ -120,7 +130,17 @@ def _self_heal_reason(client, rows: dict, changed: list[str]) -> str | None:
             if row.get("status") == "indexed"
         )
 
-    live = client.count(collection_name=QDRANT_COLLECTION).count
+    count_filter = (
+        models.Filter(
+            must=[models.FieldCondition(key="root", match=models.MatchValue(value=scope))]
+        )
+        if scope
+        else None
+    )
+    live = client.count(
+        collection_name=QDRANT_COLLECTION,
+        count_filter=count_filter,
+    ).count
     if live == 0 and expected_points > 0:
         return f"store is empty but cache expects {expected_points} points"
     if live < expected_points:
@@ -157,9 +177,9 @@ def sync_folder(root: Path = DOCS_DIR, reset: bool = False, auto_prune: bool = T
 
     # Self-heal: the physical store is the source of truth; an empty/shrunken
     # collection forces a rebuild from the embedding cache.
-    heal_reason = _self_heal_reason(client, cached, diff.changed)
+    heal_reason = _self_heal_reason(client, cached, diff.changed, scope=scope)
     if heal_reason and not (reset or recreated):
-        print(f"sync: store out of sync with the index cache, re-indexing ({heal_reason})")
+        logger.warning("sync: store out of sync with the index cache, re-indexing (%s)", heal_reason)
         diff = cache.diff(scope, files, INDEX_VERSION, force=True)
 
     # Mechanism 2: the hash confirms which "maybe changed" files really changed.
@@ -190,7 +210,7 @@ def sync_folder(root: Path = DOCS_DIR, reset: bool = False, auto_prune: bool = T
         cache.mark_error(scope, files.get(rel_path), rel_path, message, INDEX_VERSION)
     for rel_path in indexed:
         if not chunks_by_path.get(rel_path):
-            print(f"warning: no extractable text in {rel_path} (scanned/image PDF?)")
+            logger.warning("no extractable text in %s (scanned/image PDF?)", rel_path)
     if deleted:
         cache.remove(scope, deleted)
 

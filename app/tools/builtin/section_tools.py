@@ -6,7 +6,12 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from app.core.config import SECTION_READ_MAX_CHARS
+from app.core.config import (
+    SECTION_INTRO_SHARE,
+    SECTION_LIST_TOOL_MAX_CHARS,
+    SECTION_READ_MAX_CHARS,
+    SECTION_TOOL_MAX_CHARS,
+)
 from app.core.sections import flatten_sections, render_outline
 from app.tools.builtin.section_match import match_section
 from app.retrieval.retrieve import document_outline, section_chunks
@@ -14,7 +19,7 @@ from app.tools.base import ToolContext
 from app.tools.registry import register_tool
 
 # Room left in the "outline" mode for the intro before the budget is spent.
-_INTRO_SHARE = 0.35
+_INTRO_SHARE = SECTION_INTRO_SHARE
 
 
 # --------------------------------------------------------------------------- #
@@ -103,7 +108,7 @@ class ListSectionsArgs(BaseModel):
         "ambiguous/unknown reference."
     ),
     args_schema=ListSectionsArgs,
-    max_output_chars=6000,
+    max_output_chars=SECTION_LIST_TOOL_MAX_CHARS,
 )
 def list_sections_handler(args: ListSectionsArgs, ctx: ToolContext) -> dict:
     """Handler for the registered ``list_sections`` tool."""
@@ -182,7 +187,7 @@ class ReadSectionArgs(BaseModel):
         "the intro plus a list of subsections to read next instead of the full text."
     ),
     args_schema=ReadSectionArgs,
-    max_output_chars=16000,
+    max_output_chars=SECTION_TOOL_MAX_CHARS,
 )
 def read_section_handler(args: ReadSectionArgs, ctx: ToolContext) -> dict:
     """Handler for the registered ``read_section`` tool."""

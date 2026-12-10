@@ -13,3 +13,4 @@ class CardSettings(ConfigGroup):
 
 class WorkspaceSettings(ConfigGroup):
     max_files: int = 300
+    folder_picker_timeout_seconds: int = 120

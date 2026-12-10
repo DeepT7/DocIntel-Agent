@@ -12,7 +12,6 @@ from app.core.config import (
     TABLE_MAX_CHARS,
     TABLE_MAX_ROWS,
 )
-from app.core.scope import normalize_root
 from app.ingestion.extract import table_markdown
 from app.ingestion import raw_assets
 from app.tools.base import ToolContext
@@ -207,38 +206,6 @@ def read_raw_table_tool(
         return read_raw_table(value, out_dir=out_dir)
     except Exception:
         return None
-
-
-def available_tables(scope: str | None, paths: list[str] | None = None) -> list[dict]:
-    """Table metadata from the Document Cards (RAM-cached, no Qdrant scroll)."""
-    if not scope:
-        return []
-    from app.capabilities.registry import list_cards
-
-    wanted = {path for path in (paths or []) if path} or None
-    tables: list[dict] = []
-    seen: set[str] = set()
-    for card in list_cards(normalize_root(scope)):
-        path = card.get("path")
-        if wanted and path not in wanted:
-            continue
-        for item in card.get("tables") or []:
-            table_id = item.get("table_id")
-            if not table_id or table_id in seen:
-                continue
-            seen.add(table_id)
-            tables.append(
-                {
-                    "table_id": table_id,
-                    "table_number": item.get("table_number") or "",
-                    "caption": item.get("caption") or "",
-                    "headers": item.get("headers") or [],
-                    "row_count": item.get("row_count", 0),
-                    "path": path,
-                    "file_name": card.get("file_name") or Path(path or "").name,
-                }
-            )
-    return tables
 
 
 def _format_raw_table(

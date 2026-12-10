@@ -12,6 +12,7 @@ class IngestionSettings(ConfigGroup):
     # Chunking.
     chunk_target_chars: int = 1200
     chunk_max_chars: int = 1800
+    table_max_row_keys: int = 40
     supported_extensions: Annotated[set[str], NoDecode] = Field(
         default_factory=lambda: {
             ".md", ".markdown", ".txt", ".docx", ".pptx",
@@ -60,6 +61,7 @@ class IngestionSettings(ConfigGroup):
     watch_debounce_seconds: float = 1.0
     # Polling fallback when watchdog is not installed (or cannot watch the path).
     watch_poll_seconds: float = 4.0
+    worker_max_settle_multiplier: int = 5
     # Largest file (bytes) the on-demand content API will read in one call.
     content_max_bytes: int = 4_000_000
 

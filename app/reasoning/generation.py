@@ -1,14 +1,18 @@
 """LLM provider access (OpenRouter): plain and tool-calling generation plus cooldown/backoff."""
 
 import json
+import logging
 import os
 import re
 import time
 from dataclasses import dataclass
+from typing import Any
 
 import requests
 
 from app.core.config import (
+    CHARS_PER_TOKEN,
+    CONTEXT_RESERVE_TOKENS,
     DEFAULT_CONTEXT_WINDOW,
     GENERATION_BACKOFF_BASE,
     GENERATION_EMPTY_RETRY_DELAY,
@@ -25,15 +29,9 @@ from app.core.config import settings
 
 
 # Recently failed models are skipped briefly to avoid retrying a down/rate-limited model.
+logger = logging.getLogger(__name__)
 _MODEL_COOLDOWN: dict[str, float] = {}
 COOLDOWN_SECONDS = MODEL_COOLDOWN_SECONDS
-
-
-# Rough, deliberately pessimistic characters per token for mixed prose.
-CHARS_PER_TOKEN = 3
-
-# Headroom for the prompt wrapper and JSON/markdown noise in the input.
-CONTEXT_RESERVE_TOKENS = 1024
 
 
 def context_window(model: str) -> int:
@@ -70,6 +68,94 @@ def _cooldown(model: str) -> None:
     _MODEL_COOLDOWN[model] = time.time() + COOLDOWN_SECONDS
 
 
+def _openrouter_headers(api_key: str) -> dict[str, str]:
+    return {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+
+
+def _post_openrouter(
+    models: list[str],
+    build_payload,
+    parse_body,
+    *,
+    url: str,
+    headers: dict[str, str],
+    timeout: float,
+    max_retries: int,
+    label: str,
+    raise_on_http_error: bool = False,
+    break_statuses: set[int] | frozenset[int] = frozenset(),
+) -> tuple[Any | None, str]:
+    """Try ``models`` in order with retry/backoff/cooldown; return ``(result, last_error)``."""
+    last_error = "no models configured"
+    for model in models:
+        payload = build_payload(model)
+        for attempt in range(max_retries):
+            response = requests.post(url, headers=headers, json=payload, timeout=timeout)
+
+            if response.status_code in break_statuses:
+                last_error = f"{model}: HTTP {response.status_code} (tools unsupported)"
+                logger.warning("%s: %s rejected tools (%s)", label, model, last_error)
+                break
+
+            if response.status_code in RETRYABLE_STATUS_CODES:
+                last_error = f"{model}: HTTP {response.status_code}"
+                if attempt == max_retries - 1:
+                    _cooldown(model)
+                    logger.warning(
+                        "%s: %s failed (%s), cooling down %ss",
+                        label,
+                        model,
+                        last_error,
+                        COOLDOWN_SECONDS,
+                    )
+                    break
+                retry_after = response.headers.get("Retry-After")
+                delay = (
+                    float(retry_after)
+                    if retry_after
+                    else GENERATION_BACKOFF_BASE * (2**attempt)
+                )
+                logger.warning(
+                    "%s: %s retry %d/%d after %.0fs (HTTP %s)",
+                    label,
+                    model,
+                    attempt + 1,
+                    max_retries,
+                    delay,
+                    response.status_code,
+                )
+                time.sleep(delay)
+                continue
+
+            if response.status_code >= 400:
+                if raise_on_http_error:
+                    response.raise_for_status()
+                last_error = f"{model}: HTTP {response.status_code}"
+                break
+
+            try:
+                body = response.json()
+            except ValueError as error:
+                last_error = f"{model}: invalid JSON response ({error})"
+                break
+
+            parsed = parse_body(body, model)
+            if parsed is not None:
+                return parsed, ""
+
+            last_error = f"{model}: empty content"
+            if attempt < max_retries - 1:
+                time.sleep(GENERATION_EMPTY_RETRY_DELAY)
+                continue
+            _cooldown(model)
+            break
+
+    return None, last_error
+
+
 def _generate_openrouter(
     prompt: str,
     models: list[str] | None = None,
@@ -82,16 +168,11 @@ def _generate_openrouter(
     if not api_key:
         raise RuntimeError("Set OPENROUTER_API_KEY to use the OpenRouter provider.")
     models = _ready_models(models or OPENROUTER_GENERATION_MODELS)
-    url = f"{OPENROUTER_BASE_URL}/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
     messages = []
     if system:
         messages.append({"role": "system", "content": system})
     messages.append({"role": "user", "content": prompt})
-    payload = {
+    base_payload = {
         "messages": messages,
         "max_tokens": max_tokens,
         # Same routing contract as the tool call (no silent provider fallback).
@@ -99,49 +180,37 @@ def _generate_openrouter(
         "reasoning": {"enabled": bool(thinking)},
     }
 
-    last_error = "no models configured"
-    for model in models:
-        payload["model"] = model
-        for attempt in range(max_retries):
-            response = requests.post(url, headers=headers, json=payload, timeout=GENERATION_TIMEOUT)
+    def parse_body(body: dict, model: str) -> str | None:
+        choice = (body.get("choices") or [{}])[0]
+        content = (choice.get("message", {}).get("content") or "").strip()
+        if content:
+            used = body.get("model", model)
+            provider = body.get("provider")
+            suffix = f" (provider={provider})" if provider else ""
+            logger.info("generate: used model %s%s", used, suffix)
+            return content
+        logger.warning(
+            "generate: %s empty (finish=%s, usage=%s)",
+            model,
+            choice.get("finish_reason"),
+            body.get("usage"),
+        )
+        return None
 
-            if response.status_code in RETRYABLE_STATUS_CODES:
-                last_error = f"{model}: HTTP {response.status_code}"
-                if attempt == max_retries - 1:
-                    _cooldown(model)
-                    print(f"generate: {model} failed ({last_error}), cooling down {COOLDOWN_SECONDS}s")
-                    break
-                retry_after = response.headers.get("Retry-After")
-                delay = float(retry_after) if retry_after else GENERATION_BACKOFF_BASE * (2**attempt)
-                print(f"generate: {model} retry {attempt + 1}/{max_retries} after {delay:.0f}s (HTTP {response.status_code})")
-                time.sleep(delay)
-                continue
-
-            response.raise_for_status()
-            body = response.json()
-            choice = (body.get("choices") or [{}])[0]
-            content = (choice.get("message", {}).get("content") or "").strip()
-
-            if content:
-                used = body.get("model", model)
-                provider = body.get("provider")
-                suffix = f" (provider={provider})" if provider else ""
-                print(f"generate: used model {used}{suffix}")
-                return content
-
-            # Empty content: usually a flaky provider or reasoning ate the budget; retry.
-            last_error = f"{model}: empty content"
-            print(
-                f"generate: {model} empty "
-                f"(finish={choice.get('finish_reason')}, usage={body.get('usage')})"
-            )
-            if attempt < max_retries - 1:
-                time.sleep(GENERATION_EMPTY_RETRY_DELAY)
-                continue
-            _cooldown(model)
-            break
-
-    raise RuntimeError(f"generate(openrouter) failed for all models: {last_error}")
+    result, last_error = _post_openrouter(
+        models,
+        lambda model: {**base_payload, "model": model},
+        parse_body,
+        url=f"{OPENROUTER_BASE_URL}/chat/completions",
+        headers=_openrouter_headers(api_key),
+        timeout=GENERATION_TIMEOUT,
+        max_retries=max_retries,
+        label="generate",
+        raise_on_http_error=True,
+    )
+    if result is None:
+        raise RuntimeError(f"generate(openrouter) failed for all models: {last_error}")
+    return result
 
 
 def _generate(
@@ -220,12 +289,7 @@ def _generate_with_tools_openrouter(
             "error": "Set OPENROUTER_API_KEY to use the OpenRouter provider.",
         }
     models = _ready_models(models or OPENROUTER_GENERATION_MODELS)
-    url = f"{OPENROUTER_BASE_URL}/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
-    payload: dict = {
+    base_payload: dict = {
         "messages": messages,
         "max_tokens": max_tokens,
         # Pin to endpoints that honour ``tools`` so a fallback provider does not
@@ -236,63 +300,33 @@ def _generate_with_tools_openrouter(
         "tool_choice": tool_choice or "auto",
     }
 
-    last_error = "no models configured"
-    for model in models:
-        payload["model"] = model
-        for attempt in range(max_retries):
-            response = requests.post(
-                url, headers=headers, json=payload, timeout=GENERATION_TIMEOUT
-            )
+    def parse_body(body: dict, model: str) -> dict | None:
+        choice = (body.get("choices") or [{}])[0]
+        message = choice.get("message") or {}
+        content = (message.get("content") or "").strip()
+        tool_calls = _tool_calls_from_choice(choice)
+        if not content and not tool_calls:
+            return None
+        return {
+            "ok": True,
+            "content": content,
+            "tool_calls": tool_calls,
+            "model": body.get("model", model),
+        }
 
-            if response.status_code in _TOOL_UNSUPPORTED_STATUS:
-                last_error = f"{model}: HTTP {response.status_code} (tools unsupported)"
-                print(f"generate_with_tools: {model} rejected tools ({last_error})")
-                break  # try the next model in the chain
-
-            if response.status_code in RETRYABLE_STATUS_CODES:
-                last_error = f"{model}: HTTP {response.status_code}"
-                if attempt == max_retries - 1:
-                    _cooldown(model)
-                    print(f"generate_with_tools: {model} failed ({last_error})")
-                    break
-                retry_after = response.headers.get("Retry-After")
-                delay = (
-                    float(retry_after)
-                    if retry_after
-                    else GENERATION_BACKOFF_BASE * (2**attempt)
-                )
-                time.sleep(delay)
-                continue
-
-            if response.status_code >= 400:
-                # Non-retryable client error: another model may accept tools.
-                last_error = f"{model}: HTTP {response.status_code}"
-                break
-
-            try:
-                body = response.json()
-            except ValueError as error:
-                last_error = f"{model}: invalid JSON response ({error})"
-                break
-
-            choice = (body.get("choices") or [{}])[0]
-            message = choice.get("message") or {}
-            content = (message.get("content") or "").strip()
-            tool_calls = _tool_calls_from_choice(choice)
-            if not content and not tool_calls:
-                # Empty round: usually a flaky provider; retry the same model.
-                last_error = f"{model}: empty content"
-                if attempt < max_retries - 1:
-                    time.sleep(GENERATION_EMPTY_RETRY_DELAY)
-                    continue
-                _cooldown(model)
-                break
-            return {
-                "ok": True,
-                "content": content,
-                "tool_calls": tool_calls,
-                "model": body.get("model", model),
-            }
+    result, last_error = _post_openrouter(
+        models,
+        lambda model: {**base_payload, "model": model},
+        parse_body,
+        url=f"{OPENROUTER_BASE_URL}/chat/completions",
+        headers=_openrouter_headers(api_key),
+        timeout=GENERATION_TIMEOUT,
+        max_retries=max_retries,
+        label="generate_with_tools",
+        break_statuses=_TOOL_UNSUPPORTED_STATUS,
+    )
+    if result is not None:
+        return result
 
     return {
         "ok": False,
@@ -380,54 +414,25 @@ def _describe_image(
     budget = int(
         max_tokens if max_tokens is not None else settings.images.vision_max_tokens
     )
-    url = f"{settings.images.vision_base_url}/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
-    timeout = settings.images.vision_timeout
 
-    last_error = "no models configured"
-    for model in chain:
-        payload = _vision_payload(prompt, image_data_url, model, budget)
-        for attempt in range(GENERATION_MAX_RETRIES):
-            response = requests.post(url, headers=headers, json=payload, timeout=timeout)
+    def parse_body(body: dict, model: str) -> str | None:
+        text = _image_content_text(body)
+        if not text:
+            return None
+        logger.info("describe_image: used model %s", body.get("model", model))
+        return text
 
-            if response.status_code in RETRYABLE_STATUS_CODES:
-                last_error = f"{model}: HTTP {response.status_code}"
-                if attempt == GENERATION_MAX_RETRIES - 1:
-                    _cooldown(model)
-                    break
-                retry_after = response.headers.get("Retry-After")
-                delay = (
-                    float(retry_after)
-                    if retry_after
-                    else GENERATION_BACKOFF_BASE * (2**attempt)
-                )
-                time.sleep(delay)
-                continue
-
-            if response.status_code >= 400:
-                # Rejected images: try the next vision model.
-                last_error = f"{model}: HTTP {response.status_code}"
-                break
-
-            try:
-                body = response.json()
-            except ValueError as error:
-                last_error = f"{model}: invalid JSON response ({error})"
-                break
-
-            text = _image_content_text(body)
-            if text:
-                print(f"describe_image: used model {body.get('model', model)}")
-                return text
-
-            last_error = f"{model}: empty content"
-            if attempt < GENERATION_MAX_RETRIES - 1:
-                time.sleep(GENERATION_EMPTY_RETRY_DELAY)
-                continue
-            _cooldown(model)
-            break
+    text, last_error = _post_openrouter(
+        chain,
+        lambda model: _vision_payload(prompt, image_data_url, model, budget),
+        parse_body,
+        url=f"{settings.images.vision_base_url}/chat/completions",
+        headers=_openrouter_headers(api_key),
+        timeout=settings.images.vision_timeout,
+        max_retries=GENERATION_MAX_RETRIES,
+        label="describe_image",
+    )
+    if text is not None:
+        return text
 
     raise RuntimeError(f"describe_image(openrouter) failed for all models: {last_error}")

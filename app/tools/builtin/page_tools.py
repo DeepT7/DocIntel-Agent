@@ -6,10 +6,47 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
+from app.core.config import (
+    PAGE_READ_MAX_CHARS,
+    PAGE_READ_MAX_PAGES,
+    PAGE_TOOL_MAX_CHARS,
+)
 from app.retrieval.retrieve import page_chunks
 from app.tools.base import ToolContext
 from app.tools.builtin.section_tools import _doc_entry, _doc_paths, _resolve_doc
 from app.tools.registry import register_tool
+
+# Keep the rendered body safely under PAGE_TOOL_MAX_CHARS so the outer
+# _truncate never slices mid-chunk; leave room for JSON metadata.
+MAX_BODY_CHARS = PAGE_READ_MAX_CHARS
+MAX_PAGES_PER_CALL = PAGE_READ_MAX_PAGES
+
+
+def _collect_bounded(
+    chunks: list[dict], budget: int
+) -> tuple[str, list[int], list[int]]:
+    """Join chunk text up to ``budget`` chars; return (body, pages_read, remaining_pages)."""
+    parts: list[str] = []
+    pages_read: list[int] = []
+    remaining: list[int] = []
+    used = 0
+    overflowed = False
+    for chunk in chunks:
+        text = str(chunk.get("text") or "").strip()
+        page = chunk.get("page")
+        if not text:
+            continue
+        cost = len(text) + (2 if parts else 0)
+        if overflowed or used + cost > budget:
+            overflowed = True
+            if isinstance(page, int) and page not in remaining:
+                remaining.append(page)
+            continue
+        parts.append(text)
+        used += cost
+        if isinstance(page, int) and page not in pages_read:
+            pages_read.append(page)
+    return "\n\n".join(parts), sorted(pages_read), sorted(remaining)
 
 
 class ReadPageArgs(BaseModel):
@@ -21,9 +58,12 @@ class ReadPageArgs(BaseModel):
     )
     pages: list[int] = Field(
         ...,
+        min_length=1,
+        max_length=MAX_PAGES_PER_CALL,
         description=(
-            "1-index PDF pages or PPTX slides to read. Pass serveral values for "
-            "non-consecutive pages, e.g. ''[3, 50]''. Non-paginated formats are not supported."
+            "1-indexed PDF pages or PPTX slides to read (1 to 10 pages per call). "
+            "Pass several values for non-consecutive pages, e.g. [3, 50]. "
+            "Non-paginated formats are not supported."
         ),
     )
 
@@ -31,13 +71,13 @@ class ReadPageArgs(BaseModel):
 @register_tool(
     "read_page",
     description=(
-        "Read all text, table stubs, and image stubs from a PDF the given pages/slides "
-        "(1-indexed; non-consecutive pages allowed). Not supported for unpaginated "
-        "formats (DOCX, MD, HTML, TXT); for those, use list_sections and "
-        "read_section instead."
+        f"Read all text, table stubs, and image stubs from the given PDF pages or "
+        f"PPTX slides (1-indexed; up to {MAX_PAGES_PER_CALL} pages per call, "
+        "non-consecutive pages allowed). Not supported for unpaginated formats "
+        "(DOCX, MD, HTML, TXT); for those, use list_sections and read_section instead."
     ),
     args_schema=ReadPageArgs,
-    max_output_chars=16000,
+    max_output_chars=PAGE_TOOL_MAX_CHARS,
 )
 def read_page_handler(args: ReadPageArgs, ctx: ToolContext) -> dict:
     """Handler for the registered ``read_page`` tool."""
@@ -66,13 +106,13 @@ def read_page_handler(args: ReadPageArgs, ctx: ToolContext) -> dict:
         }
 
     pages = sorted({int(page) for page in args.pages if isinstance(page, int) and page > 0})
-    if not pages: 
+    if not pages:
         return {
             "error": "No valid pages given. Pages must be positive integers.",
             **_doc_entry(path),
         }
 
-    chunks = page_chunks(ctx.scope_dir, path, pages)  # Adjust limit as needed
+    chunks = page_chunks(ctx.scope_dir, path, pages)
     if not chunks:
         return {
             **_doc_entry(path),
@@ -85,15 +125,22 @@ def read_page_handler(args: ReadPageArgs, ctx: ToolContext) -> dict:
             ),
         }
 
-    body = "\n\n".join(
-        str(chunk.get("text") or "").strip()
-        for chunk in chunks
-        if str(chunk.get("text") or "").strip()
-    )
-    return {
+    body, read_pages, remaining = _collect_bounded(chunks, MAX_BODY_CHARS)
+    result = {
         **_doc_entry(path),
         "pages": pages,
         "page_unit": "slide" if suffix == ".pptx" else "page",
         "chunks": len(chunks),
         "text": body,
     }
+    if remaining:
+        result.update(
+            truncated=True,
+            pages_returned=read_pages,
+            remaining_pages=remaining,
+            hint=(
+                "Output truncated at the configured limit. Call read_page again "
+                f"with pages={remaining[:1]} (and later ones) to continue."
+            ),
+        )
+    return result

@@ -7,12 +7,14 @@ import time
 from dataclasses import dataclass
 from typing import Callable
 
+from app.core.config import WORKER_MAX_SETTLE_MULTIPLIER
+
 UPSERT = "upsert"
 DELETE = "delete"
 
 # Never starve: if events keep arriving, process the batch anyway after this
 # multiple of the debounce window.
-_MAX_SETTLE_MULTIPLIER = 5
+_MAX_SETTLE_MULTIPLIER = WORKER_MAX_SETTLE_MULTIPLIER
 
 
 @dataclass(frozen=True, slots=True)

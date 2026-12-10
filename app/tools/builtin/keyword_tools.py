@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from app.core.config import KEYWORD_SEARCH_LIMIT, settings
+from app.core.config import (
+    KEYWORD_SEARCH_LIMIT,
+    KEYWORD_SNIPPET_RADIUS,
+    KEYWORD_TOOL_MAX_CHARS,
+    settings,
+)
 from app.core.scope import normalize_root
 from app.retrieval.store import get_client
 from app.tools.base import ToolContext
@@ -22,7 +27,7 @@ _PAYLOAD_FIELDS = [
 ]
 
 # Characters around the match kept as the snippet.
-_SNIPPET_RADIUS = 120
+_SNIPPET_RADIUS = KEYWORD_SNIPPET_RADIUS
 
 
 def _snippet(text: str, needle: str, radius: int = _SNIPPET_RADIUS) -> str:
@@ -80,7 +85,7 @@ class SearchTextArgs(BaseModel):
         "passage. Returns each hit with its path, section and a short snippet."
     ),
     args_schema=SearchTextArgs,
-    max_output_chars=6000,
+    max_output_chars=KEYWORD_TOOL_MAX_CHARS,
 )
 def search_text_handler(args: SearchTextArgs, ctx: ToolContext) -> dict:
     """Handler for the registered ``search_text`` tool."""

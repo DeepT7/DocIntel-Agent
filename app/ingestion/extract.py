@@ -331,13 +331,3 @@ def extract_blocks(path: Path) -> list[dict]:
                 blocks.extend(_tag_page(_blocks_from_markdown(markdown), slide_number))
             return blocks
     return _blocks_from_markdown(canonical_markdown(path))
-
-
-def page_unit_for(path: Path) -> str | None:
-    """What ``page`` means for this format: ``"page"``, ``"slide"`` or ``None``."""
-    suffix = path.suffix.lower()
-    if suffix == ".pdf":
-        return "page"
-    if suffix == ".pptx":
-        return "slide"
-    return None

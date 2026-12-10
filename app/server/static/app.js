@@ -183,10 +183,11 @@ function sourcesHtml(sources, externalSources = []) {
   const blocks = [];
   const local = (sources || []).map((s, i) => {
     const label = s.title || s.path || 'source';
+    const page = typeof s.page === 'number' && s.page > 0 ? ` · p. ${s.page}` : '';
     const sectionLabel = s.section_title_clean || s.section_heading;
     const sec = sectionLabel ? ' · ' + sectionLabel : '';
     const score = typeof s.score === 'number' ? ` · ${s.score.toFixed(3)}` : '';
-    return `<span class="src"><b>[${i + 1}]</b> ${escapeHtml(label)}${escapeHtml(sec)}${score}</span>`;
+    return `<span class="src"><b>[${i + 1}]</b> ${escapeHtml(label)}${page}${escapeHtml(sec)}${score}</span>`;
   }).join('');
   if (local) {
     blocks.push(`<div class="muted" style="margin-bottom:4px">Sources</div>${local}`);

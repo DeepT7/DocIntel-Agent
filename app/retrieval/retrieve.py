@@ -1,4 +1,4 @@
-﻿"""Retrieval over the local Qdrant collection: hybrid dense+BM25 (RRF), dense-only, and payload lookups."""
+"""Retrieval over the local Qdrant collection: hybrid dense+BM25 (RRF), dense-only, and payload lookups."""
 
 import json
 import re

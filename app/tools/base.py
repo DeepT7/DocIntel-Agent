@@ -8,6 +8,8 @@ from typing import Any, Callable
 
 from pydantic import BaseModel
 
+from app.core.config import DEFAULT_TOOL_MAX_CHARS
+
 # Handler: receives validated args + context, returns a string or JSON-able dict.
 ToolHandler = Callable[[BaseModel, "ToolContext"], Any]
 
@@ -40,7 +42,7 @@ class ToolSpec:
     # When False the tool stays registered but is hidden from the LLM.
     enabled: bool = True
     # Hard cap on the rendered tool result.
-    max_output_chars: int = 8000
+    max_output_chars: int = DEFAULT_TOOL_MAX_CHARS
 
     def schema(self) -> dict:
         """OpenAI/OpenRouter ``tools[]`` entry for this tool."""

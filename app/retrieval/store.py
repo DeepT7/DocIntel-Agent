@@ -2,21 +2,22 @@
 
 import atexit
 import os
+import re
 import sys
 import threading
 import time
 from pathlib import Path
 
-from filelock import FileLock, Timeout
+from filelock import BaseFileLock, FileLock, SoftFileLock, Timeout
 from qdrant_client import QdrantClient
 
 from app.core.config import (
-    QDRANT_COLLECTION,
     QDRANT_PATH,
     QDRANT_URL,
     STORE_OPEN_RETRIES,
     STORE_OPEN_RETRY_DELAY,
 )
+from app.core.scope import _is_wsl
 
 _client: QdrantClient | None = None
 
@@ -26,9 +27,11 @@ _client_lock = threading.Lock()
 # Marker written while THIS process holds the lock, so we can name the holder.
 _PID_FILE = QDRANT_PATH / ".docintel.pid"
 
-# Process-lifetime instance lock for embedded mode; holds the owner pid inside.
+# Process-lifetime instance lock for embedded mode; PID is stored separately in _PID_FILE
+# so we never re-open a locked .instance.lock file (which raises PermissionError on Windows).
 _INSTANCE_LOCK_PATH = QDRANT_PATH / ".instance.lock"
-_instance_lock: FileLock | None = None
+_instance_lock: BaseFileLock | None = None
+_WSL_DRVFS_RE = re.compile(r"^/mnt/[a-zA-Z](/|$)")
 
 
 class EmbeddedStoreLocked(RuntimeError):
@@ -64,49 +67,12 @@ def _read_marker_pid() -> int | None:
         return None
 
 
-def _lock_path() -> Path:
-    return QDRANT_PATH / ".lock"
-
-
-def _find_lock_holder() -> int | None:
-    """Best-effort: the pid of the process holding ``.lock`` (Linux /proc scan)."""
-    target = str(_lock_path().resolve())
-    try:
-        entries = os.listdir("/proc")
-    except OSError:
-        return None
-    for entry in entries:
-        if not entry.isdigit():
-            continue
-        fd_dir = f"/proc/{entry}/fd"
-        try:
-            fds = os.listdir(fd_dir)
-        except OSError:
-            continue
-        for fd in fds:
-            try:
-                if os.readlink(f"{fd_dir}/{fd}") == target:
-                    return int(entry)
-            except OSError:
-                continue
-    return None
-
-
 def _holder_pid() -> int | None:
     """Who currently holds the embedded lock, if we can tell."""
     marker = _read_marker_pid()
     if marker is not None and _pid_alive(marker):
         return marker
-    return _find_lock_holder()
-
-
-def _clear_stale_lock() -> None:
-    """Remove the leftover lock + marker of a dead owner (only after confirming it is gone)."""
-    for path in (_lock_path(), _PID_FILE):
-        try:
-            path.unlink()
-        except OSError:
-            pass
+    return None
 
 
 def _locked_message(last_error: BaseException | None) -> RuntimeError:
@@ -143,14 +109,8 @@ def _open_embedded() -> QdrantClient:
             if not _is_locked_error(error):
                 raise
             last_error = error
-            marker = _read_marker_pid()
-            if marker is not None and not _pid_alive(marker):
-                # Marker owner is gone: confirm no live holder before clearing the lock.
-                if _find_lock_holder() is None:
-                    _clear_stale_lock()
-                    continue
             if attempt < _OPEN_RETRIES - 1:
-                # No marker yet, or a live owner that may still be shutting down.
+                # A previous owner may still be releasing Qdrant's internal file lock.
                 time.sleep(_OPEN_RETRY_DELAY)
                 continue
             break
@@ -158,25 +118,45 @@ def _open_embedded() -> QdrantClient:
 
 
 def _instance_holder() -> int | None:
-    """PID recorded inside ``.instance.lock`` by the process holding it."""
-    try:
-        return int(_INSTANCE_LOCK_PATH.read_text(encoding="utf-8").strip())
-    except (OSError, ValueError):
-        return None
+    """PID recorded in ``.docintel.pid`` by the process holding the instance lock."""
+    return _read_marker_pid()
 
 
-def _acquire_instance_lock() -> FileLock:
+def _lock_class_for(path: Path) -> type[BaseFileLock]:
+    """Use ``SoftFileLock`` on WSL ``/mnt/<drive>/`` mounts where POSIX ``flock`` may not hold."""
+    if _is_wsl() and _WSL_DRVFS_RE.match(path.resolve().as_posix()):
+        return SoftFileLock
+    return FileLock
+
+
+def _acquire_instance_lock() -> BaseFileLock:
     """Take the process-lifetime embedded lock, or fail fast (``timeout=0``) with a clear reason."""
     global _instance_lock
     if _instance_lock is not None and _instance_lock.is_locked:
         return _instance_lock
 
     _INSTANCE_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
-    lock = FileLock(str(_INSTANCE_LOCK_PATH), timeout=0)
+    lock_cls = _lock_class_for(_INSTANCE_LOCK_PATH)
+    lock = lock_cls(str(_INSTANCE_LOCK_PATH), timeout=0)
     try:
         lock.acquire()
     except Timeout as error:
         holder = _instance_holder()
+        if issubclass(lock_cls, SoftFileLock) and holder is not None and not _pid_alive(holder):
+            for path in (_INSTANCE_LOCK_PATH, _PID_FILE):
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+            try:
+                lock.acquire()
+            except Timeout as retry_error:
+                error = retry_error
+                holder = _instance_holder()
+            else:
+                _write_marker()
+                _instance_lock = lock
+                return lock
         holder_note = f" (held by pid {holder})" if holder else ""
         hint = (
             f"Embedded Qdrant at '{QDRANT_PATH}' is already open in another "
@@ -186,10 +166,7 @@ def _acquire_instance_lock() -> FileLock:
             "DOCINTEL_STORE__QDRANT_PATH, then retry."
         )
         raise EmbeddedStoreLocked(hint) from error
-    try:
-        _INSTANCE_LOCK_PATH.write_text(str(os.getpid()), encoding="utf-8")
-    except OSError:
-        pass
+    _write_marker()
     _instance_lock = lock
     return lock
 
@@ -201,9 +178,9 @@ def _release_instance_lock() -> None:
         return
     _instance_lock = None
     try:
-        if _instance_holder() == os.getpid():
+        if _read_marker_pid() == os.getpid():
             try:
-                _INSTANCE_LOCK_PATH.write_text("", encoding="utf-8")
+                _PID_FILE.unlink()
             except OSError:
                 pass
         lock.release()
@@ -232,7 +209,6 @@ def get_client() -> QdrantClient:
             except BaseException:
                 _release_instance_lock()
                 raise
-            _write_marker()
 
         atexit.register(_close)
         return _client

@@ -6,8 +6,7 @@ import threading
 from pathlib import Path
 from typing import Callable
 
-from app.core.config import SUPPORTED_EXTENSIONS
-from app.indexing.scanner import snapshot
+from app.indexing.scanner import _is_supported, snapshot
 from app.indexing.worker import DELETE, UPSERT, Change
 
 try:  # optional dependency: app still works with the polling fallback
@@ -58,10 +57,6 @@ class _Debouncer:
             self._timers.clear()
         for timer in timers:
             timer.cancel()
-
-
-def _is_supported(name: str) -> bool:
-    return Path(name).suffix.lower() in SUPPORTED_EXTENSIONS
 
 
 def _is_hidden(rel_path: str) -> bool:

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from app.core.config import settings
+from app.core.config import IMAGE_TOOL_MAX_CHARS, settings
 from app.core.prompts import build_image_inspect_prompt
 from app.core.scope import normalize_root
 from app.ingestion.raw_assets import read_raw_image
@@ -174,7 +174,7 @@ class ListImagesArgs(BaseModel):
         "whether more figures remain."
     ),
     args_schema=ListImagesArgs,
-    max_output_chars=6000,
+    max_output_chars=IMAGE_TOOL_MAX_CHARS,
 )
 def list_images_handler(args: ListImagesArgs, ctx: ToolContext) -> dict:
     """Handler for the registered ``list_images`` tool."""
@@ -255,7 +255,7 @@ def _record_context(record: dict, question: str) -> str:
         "Pass the image id from the stub and, optionally, what to read from it."
     ),
     args_schema=InspectImageArgs,
-    max_output_chars=6000,
+    max_output_chars=IMAGE_TOOL_MAX_CHARS,
 )
 def inspect_image_handler(args: InspectImageArgs, ctx: ToolContext) -> dict:
     """Handler for the registered ``inspect_image`` tool."""

@@ -25,6 +25,7 @@ class RetrievedChunk(TypedDict):
     raw_heading: str
     char_count: int
     text: str
+    page: NotRequired[int | None]
     # Raw-asset pointers (table_stub / image_stub chunks).
     caption: NotRequired[str | None]
     table_number: NotRequired[str | None]
@@ -34,13 +35,6 @@ class RetrievedChunk(TypedDict):
     row_count: NotRequired[int | None]
     table_hydrated: NotRequired[bool]
     table_rows: NotRequired[int | None]
-
-
-class AnswerResult(TypedDict):
-    query: str
-    answer: str
-    context: str
-    sources: list[RetrievedChunk]
 
 
 class RAGState(TypedDict):

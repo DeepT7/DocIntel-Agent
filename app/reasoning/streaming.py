@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 import json
+import logging
 import queue
 import threading
 from contextvars import ContextVar
 from typing import Callable, Iterator
 
+from app.core.config import STREAM_HEARTBEAT_SECONDS, STREAM_MAX_QUEUED
+
+logger = logging.getLogger(__name__)
+
 _CURRENT: ContextVar[object | None] = ContextVar("docintel_emitter", default=None)
 
 # Heartbeat interval: keeps proxies from closing an idle connection.
-_HEARTBEAT_SECONDS = 15.0
+_HEARTBEAT_SECONDS = STREAM_HEARTBEAT_SECONDS
 
 # Upper bound on queued frames so a stalled reader cannot grow the queue without limit.
-_MAX_QUEUED = 256
+_MAX_QUEUED = STREAM_MAX_QUEUED
 
 
 def install_emitter(emitter: "SSEEmitter | RecordingEmitter"):
@@ -116,7 +121,7 @@ def stream_events(
         try:
             body(emit)
         except Exception as error:  # noqa: BLE001 - reported to the client
-            print(f"ask_stream: {type(error).__name__}: {error}")
+            logger.error("ask_stream: %s: %s", type(error).__name__, error)
             emitter.emit("error", {"message": str(error) or type(error).__name__})
         finally:
             emitter.close()

@@ -32,10 +32,13 @@ def format_context(results: list[RetrievedChunk]) -> str:
         # The number lets it map "mục 2" to a section id (the clean title drops it).
         section_number = str(result.get("section_number") or "").strip()
         number_line = f"Section number: {section_number}\n" if section_number else ""
+        page = result.get("page")
+        page_line = f"Page: {page}\n" if page is not None else ""
         context_part = (
             f"[Source {i}]\n"
             f"Title: {title}\n"
             f"URL: {url}\n"
+            f"{page_line}"
             f"Section: {section_heading}\n"
             f"Section id: {section_id}\n"
             f"{number_line}"

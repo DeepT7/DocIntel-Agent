@@ -16,6 +16,7 @@ Run with::
     python -m unittest tests.test_store_safety -v
 """
 
+import os
 import shutil
 import tempfile
 import unittest
@@ -52,6 +53,27 @@ class SelfHealReasonTest(unittest.TestCase):
 
     def test_nothing_indexed_is_never_flagged(self):
         self.assertIsNone(sync._self_heal_reason(self._client(0), {}, changed=[]))
+
+    def test_count_is_filtered_by_scope_for_multiscope_collections(self):
+        counts_by_scope = {"/docs/a": 0, "/docs/b": 50}
+
+        def fake_count(*, collection_name, count_filter=None):
+            if count_filter is None:
+                return mock.Mock(count=sum(counts_by_scope.values()))
+            scope_val = count_filter.must[0].match.value
+            return mock.Mock(count=counts_by_scope.get(scope_val, 0))
+
+        client = mock.Mock()
+        client.count.side_effect = fake_count
+
+        reason = sync._self_heal_reason(
+            client, self.ROWS, changed=[], scope="/docs/a"
+        )
+        self.assertIn("empty", reason)
+        _, kwargs = client.count.call_args
+        self.assertIsNotNone(kwargs.get("count_filter"))
+        self.assertEqual(kwargs["count_filter"].must[0].key, "root")
+        self.assertEqual(kwargs["count_filter"].must[0].match.value, "/docs/a")
 
 
 class SelfHealForceTest(unittest.TestCase):
@@ -151,6 +173,75 @@ class InstanceLockTest(unittest.TestCase):
                 first.release()
             second.acquire()
             second.release()
+
+    def test_acquire_writes_pid_to_separate_marker_file(self):
+        from filelock import FileLock
+        from app.retrieval import store
+
+        with tempfile.TemporaryDirectory() as tmp:
+            lock_path = Path(tmp) / ".instance.lock"
+            pid_path = Path(tmp) / ".docintel.pid"
+            with mock.patch.object(store, "_INSTANCE_LOCK_PATH", lock_path), \
+                 mock.patch.object(store, "_PID_FILE", pid_path), \
+                 mock.patch.object(store, "_instance_lock", None), \
+                 mock.patch.object(store, "_lock_class_for", return_value=FileLock):
+                store._acquire_instance_lock()
+                try:
+                    self.assertEqual(pid_path.read_text(encoding="utf-8").strip(), str(os.getpid()))
+                    self.assertEqual(lock_path.read_text(encoding="utf-8"), "")
+                    self.assertEqual(store._instance_holder(), os.getpid())
+                finally:
+                    store._release_instance_lock()
+                self.assertFalse(pid_path.exists())
+
+    def test_soft_lock_recovers_from_dead_pid_marker(self):
+        from filelock import SoftFileLock
+        from app.retrieval import store
+
+        with tempfile.TemporaryDirectory() as tmp:
+            lock_path = Path(tmp) / ".instance.lock"
+            pid_path = Path(tmp) / ".docintel.pid"
+            lock_path.write_text("", encoding="utf-8")
+            pid_path.write_text("999999", encoding="utf-8")
+            with mock.patch.object(store, "_INSTANCE_LOCK_PATH", lock_path), \
+                 mock.patch.object(store, "_PID_FILE", pid_path), \
+                 mock.patch.object(store, "_instance_lock", None), \
+                 mock.patch.object(store, "_lock_class_for", return_value=SoftFileLock), \
+                 mock.patch.object(store, "_pid_alive", return_value=False):
+                lock = store._acquire_instance_lock()
+                try:
+                    self.assertTrue(lock.is_locked)
+                    self.assertEqual(store._instance_holder(), os.getpid())
+                finally:
+                    store._release_instance_lock()
+
+    def test_lock_class_uses_soft_lock_on_wsl_drvfs(self):
+        from filelock import FileLock, SoftFileLock
+        from app.retrieval import store
+
+        with mock.patch.object(store, "_is_wsl", return_value=True):
+            self.assertIs(store._lock_class_for(Path("/mnt/f/llm/qdrant/.instance.lock")), SoftFileLock)
+            self.assertIs(store._lock_class_for(Path("/home/user/qdrant/.instance.lock")), FileLock)
+        with mock.patch.object(store, "_is_wsl", return_value=False):
+            self.assertIs(store._lock_class_for(Path("/mnt/f/llm/qdrant/.instance.lock")), FileLock)
+
+
+class EmbeddingCacheSchemaTest(unittest.TestCase):
+    """Schema setup runs once in ``__init__``, not on every read/write."""
+
+    def test_schema_initialized_once_in_init(self):
+        from app.retrieval.embedding_cache_store import EmbeddingCache
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "cache.sqlite3"
+            cache = EmbeddingCache(db_path)
+            with mock.patch.object(
+                cache, "_ensure_schema", side_effect=AssertionError("must not re-run")
+            ):
+                self.assertEqual(cache.put_many([("hello", [1.0, 2.0])], "m1"), 1)
+                self.assertEqual(cache.count("m1"), 1)
+                got = cache.get_many(["hello"], "m1")
+                self.assertEqual(got["hello"], [1.0, 2.0])
 
 
 if __name__ == "__main__":

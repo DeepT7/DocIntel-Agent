@@ -21,6 +21,20 @@ class GraphSettings(ConfigGroup):
     # ``read_section`` tool: char budget for one section read. Above it the tool
     # returns the section intro plus child ids/sizes instead of raw text.
     section_read_max_chars: int = 12000
+    section_list_tool_max_chars: int = 6000
+    section_tool_max_chars: int = 16000
+    section_intro_share: float = 0.35
+
+    # ``read_page`` tool: char budget for one call, outer tool cap, and max pages/call.
+    page_read_max_chars: int = 14000
+    page_tool_max_chars: int = 16000
+    page_read_max_pages: int = 10
+
+    # Other builtin tool budgets & defaults.
+    image_tool_max_chars: int = 6000
+    keyword_tool_max_chars: int = 6000
+    keyword_snippet_radius: int = 120
+    default_tool_max_chars: int = 8000
 
     # Table hydration: inline rows injected into the answer context per table.
     table_max_rows: int = 40

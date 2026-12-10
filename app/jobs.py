@@ -4,8 +4,28 @@ import threading
 import time
 import uuid
 
+from app.core.config import MAX_JOBS
+
 _lock = threading.Lock()
 _jobs: dict[str, dict] = {}
+
+
+def _prune_finished_locked(max_jobs: int | None = None) -> None:
+    """Drop the oldest finished jobs when ``_jobs`` exceeds ``max_jobs`` (active jobs stay)."""
+    limit = MAX_JOBS if max_jobs is None else max_jobs
+    excess = len(_jobs) - max(0, limit)
+    if excess <= 0:
+        return
+    finished = [
+        (jid, job.get("finished_at") or job.get("created_at") or 0.0)
+        for jid, job in _jobs.items()
+        if job.get("status") in ("done", "error")
+    ]
+    if not finished:
+        return
+    finished.sort(key=lambda item: item[1])
+    for jid, _ in finished[:excess]:
+        _jobs.pop(jid, None)
 
 
 def submit(name: str, fn, *args, **kwargs) -> str:
@@ -18,6 +38,7 @@ def submit(name: str, fn, *args, **kwargs) -> str:
             "status": "queued",
             "created_at": time.time(),
         }
+        _prune_finished_locked()
 
     def run() -> None:
         with _lock:
@@ -33,6 +54,7 @@ def submit(name: str, fn, *args, **kwargs) -> str:
         finally:
             with _lock:
                 _jobs[job_id]["finished_at"] = time.time()
+                _prune_finished_locked()
 
     threading.Thread(target=run, daemon=True).start()
     return job_id

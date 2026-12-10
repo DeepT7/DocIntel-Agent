@@ -1,6 +1,7 @@
 """Answer-side nodes: source hydration, bounded tool loop, final generation."""
 
 import json
+import logging
 from pathlib import Path
 
 from app.core.config import (
@@ -12,13 +13,13 @@ from app.core.config import (
     TOOL_RESULT_MAX_CHARS,
 )
 from app.core.models import RAGState
-from app.core.prompts import build_answer_system, build_answer_user
+from app.core.prompts import build_answer_prompt, build_answer_system, build_answer_user
 from app.core.scope import list_files
 from app.core.tracing import observe, update_current_span
-from app.reasoning.answering import generate_answer
 from app.reasoning.formatting import format_context
 from app.reasoning.generation import (
     ToolLoopStats,
+    _generate,
     _generate_with_tools,
     _text_tool_call,
 )
@@ -27,13 +28,10 @@ from app.retrieval.retrieve import section_chunks
 from app.tools import ToolContext
 from app.tools.builtin.image_tools import hydrate_image_stubs
 from app.tools.builtin.search_tools import tavily_search
-from app.tools.builtin.table_tools import (
-    available_tables,
-    extract_table_references,
-    hydrate_table_stubs,
-    table_chunk_from_raw,
-)
+from app.tools.builtin.table_tools import hydrate_table_stubs
 from app.tools.registry import execute_tool, get_openai_tools
+
+logger = logging.getLogger(__name__)
 
 
 def _truncation_note(section_id: str, shown: int, total: int) -> str:
@@ -240,14 +238,24 @@ def _describe_tool_call(name: str, raw_args: str) -> str:
     if name == "list_sections":
         return "Listing document sections…"
     if name == "read_page":
-        page = args.get("page_start")
-        return f"Reading page {page}…" if page else "Reading page content…"
+        raw_pages = args.get("pages")
+        pages = sorted(
+            {p for p in raw_pages if isinstance(p, int) and p > 0}
+        ) if isinstance(raw_pages, list) else []
+        if not pages:
+            return "Reading pages…"
+        if len(pages) == 1:
+            return f"Reading page {pages[0]}…"
+        shown = ", ".join(str(p) for p in pages[:5])
+        if len(pages) > 5:
+            shown += f" (+{len(pages) - 5} more)"
+        return f"Reading pages {shown}…"
     if name == "web_search":
         text = str(args.get("query") or "").strip()
         return (
             f'Searching the web for: "{text}"…' if text else "Searching the web…"
         )
-    if name in ("inspect_image", "list_images", "view_image"):
+    if name in ("inspect_image", "list_images"):
         return "Viewing images in the document…"
     return "Running a lookup tool…"
 
@@ -260,8 +268,23 @@ def _available_documents(state: RAGState) -> list[str]:
     try:
         return list_files(scope)
     except OSError as error:
-        print(f"answer_node: document manifest unavailable ({error})")
+        logger.warning("answer_node: document manifest unavailable (%s)", error)
         return []
+
+
+def generate_answer(
+    query: str,
+    context: str,
+    thinking: bool = False,
+    available_documents: list[str] | None = None,
+) -> str:
+    """Plain-generation answer path used when tool calling is disabled or falls back."""
+    task = "answer_thinking" if thinking else "answer"
+    return _generate(
+        build_answer_prompt(query, context, available_documents),
+        max_tokens=MAX_TOKENS[task],
+        thinking=thinking,
+    )
 
 
 @observe("answer_node", capture_output=False)
@@ -301,7 +324,7 @@ def answer_node(state: RAGState) -> dict:
                 if not result.get("ok"):
                     # Provider lacks tool support or returned unusable JSON.
                     fallback = str(result.get("error") or "tool use unavailable")
-                    print(f"answer_node: tool loop fallback ({fallback})")
+                    logger.warning("answer_node: tool loop fallback (%s)", fallback)
                     break
                 calls = result.get("tool_calls") or []
                 if not calls:
@@ -310,7 +333,7 @@ def answer_node(state: RAGState) -> dict:
                         # Provider rendered the call as text: answer through plain generation instead.
                         stats.text_tool_calls += 1
                         fallback = "text tool call in content"
-                        print(f"answer_node: tool loop fallback ({fallback})")
+                        logger.warning("answer_node: tool loop fallback (%s)", fallback)
                         break
                     emit_status("Composing the answer…")
                     answer = content
@@ -343,9 +366,6 @@ def answer_node(state: RAGState) -> dict:
                             "content": output,
                         }
                     )
-            if fallback:
-                # Provider rejected the message chain: keep tool results as plain text.
-                messages = None
             if not answer and not fallback:
                 # Rounds exhausted with pending tool calls: force a final answer.
                 emit_status("Composing the answer…")
@@ -364,13 +384,9 @@ def answer_node(state: RAGState) -> dict:
     if not answer:
         # Zero-tool path: no tools advertised, disabled, or provider failed.
         emit_status("Drafting the answer from the context…")
-        base = format_context(sources)
-        fallback_context = (
-            f"{base}\n\n{context}" if base and context else (base or context)
-        )
         answer = generate_answer(
             query,
-            fallback_context,
+            context,
             thinking=thinking,
             available_documents=available_documents,
         )

@@ -8,6 +8,7 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
+from app.core.config import DEFAULT_TOOL_MAX_CHARS
 from app.core.tracing import tool_span
 
 from .base import ToolContext, ToolHandler, ToolSpec
@@ -34,7 +35,7 @@ def register_tool(
     description: str = "",
     args_schema: type[BaseModel],
     enabled: bool = True,
-    max_output_chars: int = 8000,
+    max_output_chars: int = DEFAULT_TOOL_MAX_CHARS,
 ):
     """Decorator registering a handler as an agent tool.
 

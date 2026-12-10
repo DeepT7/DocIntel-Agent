@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import json
+
 import requests
 from pydantic import BaseModel, Field
 
-from app.core.config import settings
+from app.core.config import WEB_SEARCH_TOOL_MAX_CHARS, settings
 from app.tools.base import ToolContext
 from app.tools.registry import register_tool
 
 _WEB = settings.web_search
 
 _MISSING_KEY = "Web search is unavailable: set TAVILY_API_KEY."
+# Keep serialized JSON safely under max_output_chars so registry._truncate never
+# cuts mid-JSON and breaks downstream citation parsing.
+_MAX_OUTPUT_CHARS = WEB_SEARCH_TOOL_MAX_CHARS
 
 
 class WebSearchArgs(BaseModel):
@@ -78,30 +83,41 @@ def tavily_search(query: str, max_results: int | None = None) -> dict:
     return {"ok": True, "results": results, "error": ""}
 
 
-def format_web_results(results: list[dict]) -> str:
-    """Render search results as compact Markdown for an LLM prompt."""
-    blocks = []
-    for item in results:
-        title = item.get("title") or item.get("url")
-        blocks.append(f"[{title}]({item.get('url')})\n{item.get('content') or ''}".strip())
-    return "\n\n".join(blocks)
+def _fit_json_budget(outcome: dict, max_chars: int = _MAX_OUTPUT_CHARS) -> dict:
+    """Shrink result snippets or drop trailing results so JSON stays within ``max_chars``."""
+    rendered = json.dumps(outcome, ensure_ascii=False, default=str)
+    if len(rendered) <= max_chars or not outcome.get("ok"):
+        return outcome
+
+    results = [dict(item) for item in (outcome.get("results") or [])]
+    while results:
+        candidate = {**outcome, "results": results}
+        rendered = json.dumps(candidate, ensure_ascii=False, default=str)
+        excess = len(rendered) - max_chars
+        if excess <= 0:
+            return candidate
+        # Trim the longest content snippet first so all URLs stay preserved when possible.
+        longest = max(range(len(results)), key=lambda i: len(str(results[i].get("content") or "")))
+        content = str(results[longest].get("content") or "")
+        if content:
+            new_limit = max(0, len(content) - max(excess, 64))
+            results[longest]["content"] = _truncate(content, new_limit) if new_limit else ""
+        else:
+            results.pop()
+    return {**outcome, "results": []}
 
 
-def web_search_handler(args: WebSearchArgs, ctx: ToolContext) -> str:
-    """Handler for the registered ``web_search`` tool."""
-    outcome = tavily_search(args.query, args.max_results)
-    if not outcome["ok"]:
-        return f"Web search failed. {outcome['error']}"
-    return format_web_results(outcome["results"])
-
-
-register_tool(
+@register_tool(
     "web_search",
     description=(
         "Search the public web for current information when the documents do not "
-        "cover the question. Returns a short Markdown list of titled results with "
-        "extracted snippets and source URLs."
+        "cover the question. Returns JSON with ok, error, and a results list of "
+        "titled snippets and source URLs."
     ),
     args_schema=WebSearchArgs,
-    max_output_chars=8000,
-)(web_search_handler)
+    max_output_chars=_MAX_OUTPUT_CHARS,
+)
+def web_search_handler(args: WebSearchArgs, ctx: ToolContext) -> dict:
+    """Handler for the registered ``web_search`` tool."""
+    outcome = tavily_search(args.query, args.max_results)
+    return _fit_json_budget(outcome)

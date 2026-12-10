@@ -15,3 +15,5 @@ class WebSearchSettings(ConfigGroup):
     result_max_chars: int = 1200
     # Network timeout for the Tavily request.
     timeout: float = 20.0
+    # Outer JSON output cap for the ``web_search`` tool.
+    tool_max_chars: int = 16000

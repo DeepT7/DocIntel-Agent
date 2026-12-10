@@ -10,3 +10,5 @@ class StateSettings(ConfigGroup):
     default_conversation: str = "default"
     # Number of documents stored as the "primary focus" after answering.
     primary_docs_max: int = 3
+    # Max background jobs kept in memory (oldest finished jobs are pruned first).
+    max_jobs: int = 100

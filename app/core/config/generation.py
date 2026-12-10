@@ -99,6 +99,10 @@ class GenerationSettings(ConfigGroup):
     backoff_base: float = 3.0
     empty_retry_delay: float = 2.0
     cooldown_seconds: int = 300
+    chars_per_token: int = 3
+    context_reserve_tokens: int = 1024
+    stream_heartbeat_seconds: float = 15.0
+    stream_max_queued: int = 256
 
 
 class TokenSettings(ConfigGroup):

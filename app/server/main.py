@@ -272,20 +272,10 @@ def prune(scope: Optional[str] = None, orphans: bool = False) -> dict:
     return {"scope": target, **prune_scope(target)}
 
 
-def _effective_ttl_days() -> int:
-    """User setting when set to a positive value, else the config default."""
-    from app.core.config import SCOPE_TTL_DAYS
-
-    stored = app_state.get_settings().get("auto_clean_days")
-    if isinstance(stored, int) and stored > 0:
-        return stored
-    return int(SCOPE_TTL_DAYS or 0)
-
-
 @app.get("/api/settings")
 def get_settings() -> dict:
     """Cleanup preferences plus the folders currently held in the index."""
-    from app.indexing.maintenance import _scope_last_used
+    from app.indexing.maintenance import _effective_ttl_days, _scope_last_used
     from app.indexing.metadata import get_cache
 
     cache = get_cache()
@@ -302,7 +292,7 @@ def get_settings() -> dict:
     folders.sort(key=lambda f: f["last_used"], reverse=True)
     return {
         "auto_clean_days": app_state.get_settings().get("auto_clean_days", 0),
-        "ttl_days": _effective_ttl_days(),
+        "ttl_days": int(_effective_ttl_days()),
         "folders": folders,
     }
 

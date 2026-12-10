@@ -375,15 +375,15 @@ class AnswerNodeWebFallbackTest(unittest.TestCase):
             },
             {"ok": True, "content": "alpha costs 1 euro.", "tool_calls": []},
         ]
-        tool_output = json.dumps(self.SEARCH_RESULT)
         captured = {}
 
         with patch(
             "app.reasoning.answer_nodes._generate_with_tools",
             side_effect=responses,
         ) as mocked, patch(
-            "app.reasoning.answer_nodes.execute_tool", return_value=tool_output
-        ):
+            "app.tools.builtin.search_tools.tavily_search",
+            return_value=self.SEARCH_RESULT,
+        ) as search:
             result = answer_nodes.answer_node(
                 {
                     "query": "alpha cost",
@@ -393,6 +393,7 @@ class AnswerNodeWebFallbackTest(unittest.TestCase):
             )
             captured["mocked"] = mocked
 
+        search.assert_called_once_with("alpha cost", 5)
         self.assertEqual(
             result["external_sources"],
             [
@@ -403,11 +404,88 @@ class AnswerNodeWebFallbackTest(unittest.TestCase):
                 }
             ],
         )
-        # The LLM still receives the raw tool output.
+        # The LLM receives the JSON tool output produced by the real web_search handler.
         second_messages = mocked.call_args_list[1].args[0]
         tool_message = next(m for m in second_messages if m["role"] == "tool")
-        self.assertIn("Alpha costs", tool_message["content"])
+        parsed_tool_output = json.loads(tool_message["content"])
+        self.assertTrue(parsed_tool_output["ok"])
+        self.assertEqual(parsed_tool_output["results"][0]["title"], "Alpha costs")
         self.assertEqual(result["answer"], "alpha costs 1 euro.")
+
+    def test_llm_web_search_failure_keeps_external_sources_empty(self):
+        from app.reasoning import answer_nodes
+
+        responses = [
+            {
+                "ok": True,
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call_web",
+                        "type": "function",
+                        "function": {
+                            "name": "web_search",
+                            "arguments": json.dumps({"query": "alpha cost"}),
+                        },
+                    }
+                ],
+            },
+            {"ok": True, "content": "could not verify online.", "tool_calls": []},
+        ]
+        failed = {"ok": False, "results": [], "error": "Web search failed: timeout"}
+
+        with patch(
+            "app.reasoning.answer_nodes._generate_with_tools",
+            side_effect=responses,
+        ) as mocked, patch(
+            "app.tools.builtin.search_tools.tavily_search",
+            return_value=failed,
+        ):
+            result = answer_nodes.answer_node(
+                {
+                    "query": "alpha cost",
+                    "retrieved_chunks": [{"chunk_id": "c1", "text": "local text"}],
+                    "allow_external": True,
+                }
+            )
+
+        self.assertEqual(result["external_sources"], [])
+        second_messages = mocked.call_args_list[1].args[0]
+        tool_message = next(m for m in second_messages if m["role"] == "tool")
+        parsed = json.loads(tool_message["content"])
+        self.assertFalse(parsed["ok"])
+        self.assertIn("timeout", parsed["error"])
+
+    def test_web_search_oversized_results_remain_valid_json(self):
+        from app.reasoning.answer_nodes import _web_refs_from_tool_output
+
+        huge_results = {
+            "ok": True,
+            "error": "",
+            "results": [
+                {
+                    "title": f"Result {i}",
+                    "url": f"https://example.com/{i}",
+                    "content": "word " * 2000,
+                }
+                for i in range(5)
+            ],
+        }
+        with patch(
+            "app.tools.builtin.search_tools.tavily_search",
+            return_value=huge_results,
+        ):
+            output = execute_tool(
+                "web_search",
+                {"query": "alpha cost", "max_results": 5},
+                ToolContext(index_dir=Path(".")),
+            )
+
+        parsed = json.loads(output)
+        self.assertTrue(parsed["ok"])
+        refs = _web_refs_from_tool_output(output)
+        self.assertEqual(len(refs), 5)
+        self.assertEqual(refs[0]["url"], "https://example.com/0")
 
     def test_failed_search_degrades_to_empty_context(self):
         with patch(
@@ -452,8 +530,8 @@ class AnswerNodeWebFallbackTest(unittest.TestCase):
             "app.reasoning.answer_nodes._generate_with_tools",
             side_effect=responses,
         ), patch(
-            "app.reasoning.answer_nodes.execute_tool",
-            return_value=json.dumps(self.SEARCH_RESULT),
+            "app.tools.builtin.search_tools.tavily_search",
+            return_value=self.SEARCH_RESULT,
         ):
             result = answer_nodes.answer_node(
                 {
